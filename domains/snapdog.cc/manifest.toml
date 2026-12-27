@@ -12,7 +12,7 @@ signing_subkey = "CFE7BACA652DD0D72EB7156FC7252FAD41F8F7DA"
 
 [publication]
 r2_bucket = "deb-snapdog-cc"
-r2_account_id = "9122b44fa4c05b23985d6a0b779caa01"
+r2_account_id = "75c542b89c574c484445811558435ba7"
 
 [release]
 suite = "rolling"
