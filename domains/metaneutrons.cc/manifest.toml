@@ -19,7 +19,7 @@ signing_subkey = "A0C21782FC507CCBD666F3ED242072FEC8BE54A4"
 
 [publication]
 r2_bucket = "deb-metaneutrons-cc"
-r2_account_id = "9122b44fa4c05b23985d6a0b779caa01"
+r2_account_id = "75c542b89c574c484445811558435ba7"
 
 [release]
 suite = "rolling"
