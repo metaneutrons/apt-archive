@@ -36,7 +36,7 @@ channel="$root/channels/aur.toml"
 # Validates project and tag before either reaches gh or git.
 row=$("$tool" aur-project --channel "$channel" --project "$project" --tag "$tag") \
   || fail 'the request does not match the channel manifest'
-IFS=$'\t' read -r source_repo workflow source_ref package <<< "$row"
+IFS=$'\t' read -r source_repo workflow source_ref source_archive package <<< "$row"
 
 mkdir -p "$output"
 gh release view "$tag" -R "$source_repo" \
@@ -57,6 +57,16 @@ for asset in PKGBUILD "$project.SRCINFO"; do
     || fail "the attestation of $asset does not match $tag"
 done
 
+# GitHub makes this archive from the tag and lists no checksum for it, so it is
+# measured. It is hashed, never unpacked.
+source_args=()
+if [[ "$source_archive" != - ]]; then
+  curl -fsSL --proto '=https' --retry 3 --max-time 300 --max-filesize 1G \
+    "https://github.com/$source_repo/$source_archive" -o "$output/source.tar.gz" \
+    || fail "cannot read the source archive of $tag"
+  source_args=(--source-archive "$output/source.tar.gz")
+fi
+
 # The AUR answers for an unknown package with an empty repository.
 for attempt in 1 2 3; do
   rm -rf -- "$output/aur"
@@ -70,6 +80,7 @@ done < <(git -C "$output/aur" ls-files)
 
 "$tool" aur-check --channel "$channel" --project "$project" --tag "$tag" \
   --pkgbuild "$output/PKGBUILD" --srcinfo "$output/$project.SRCINFO" --aur "$output/aur" \
+  ${source_args[@]+"${source_args[@]}"} \
   < "$output/release.json" > "$output/verdict.json" || fail 'the package was refused'
 
 # Empty for a package the AUR does not have yet.

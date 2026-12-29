@@ -35,6 +35,10 @@ pub struct Project {
     pub tag_prefix: String,
     pub package: String,
     pub archives: usize,
+    /// Allows the source archive GitHub makes from the tag. It is no release
+    /// asset, so its checksum has to be measured.
+    #[serde(default)]
+    pub source_archive: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,6 +60,8 @@ pub struct Files<'a> {
 }
 
 static PKGREL: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[1-9][0-9]{0,3}$"));
+
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| pattern(r#"[A-Za-z0-9+.-]*://[^\s"'<>()]*"#));
 
 /// What the AUR shows and installs, according to .SRCINFO.
 struct Info {
@@ -118,6 +124,11 @@ impl Project {
             })
     }
 
+    /// Path of the tag's source archive below the repository.
+    pub fn source_archive_path(tag: &str) -> String {
+        format!("archive/refs/tags/{tag}.tar.gz")
+    }
+
     pub fn target(&self) -> Target<'_> {
         Target {
             channel: "aur",
@@ -128,6 +139,19 @@ impl Project {
                 writing: &["push", "verify"],
             },
         }
+    }
+
+    /// Tag and name of a source, from its path below the repository.
+    fn source<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
+        if let Some(asset) = path.strip_prefix("releases/download/") {
+            return asset.split_once('/').filter(|(tag, name)| {
+                !tag.is_empty() && !name.is_empty() && !name.contains(['/', '#', '?'])
+            });
+        }
+        let tag = path
+            .strip_prefix("archive/refs/tags/")?
+            .strip_suffix(".tar.gz")?;
+        (self.source_archive && self.version(tag).is_ok()).then_some((tag, path))
     }
 
     fn info(&self, text: &str) -> Result<Info> {
@@ -161,7 +185,7 @@ impl Project {
             }
         }
 
-        let base = format!("https://github.com/{}/releases/download/", self.source_repo);
+        let repository = format!("https://github.com/{}/", self.source_repo);
         let mut tags = BTreeSet::new();
         let mut archives = BTreeMap::new();
         let mut urls = Vec::new();
@@ -179,11 +203,8 @@ impl Project {
             for (source, sum) in sources.iter().zip(sums) {
                 let url = source.split_once("::").map_or(*source, |(_, url)| url);
                 let (tag, name) = url
-                    .strip_prefix(&base)
-                    .and_then(|rest| rest.split_once('/'))
-                    .filter(|(tag, name)| {
-                        !tag.is_empty() && !name.is_empty() && !name.contains(['/', '#', '?'])
-                    })
+                    .strip_prefix(&repository)
+                    .and_then(|path| self.source(path))
                     .ok_or_else(|| format!("AR232 {url} is not a release of this project"))?;
                 tags.insert(tag.to_string());
                 urls.push(url.to_string());
@@ -238,8 +259,18 @@ impl Info {
                 return Err(format!("AR232 PKGBUILD does not contain {text}"));
             }
         }
-        if pkgbuild.matches("://").count() != self.urls.len() + 1 {
-            return Err("AR232 PKGBUILD names an address that .SRCINFO does not".into());
+        // Besides its sources, PKGBUILD may name the project and its owner.
+        let owner = project.source_repo.split('/').next().unwrap_or_default();
+        let known = [
+            format!("https://github.com/{owner}"),
+            format!("https://github.com/{}", project.source_repo),
+        ];
+        for address in ADDRESS.find_iter(pkgbuild).map(|found| found.as_str()) {
+            if !known.iter().chain(&self.urls).any(|url| url == address) {
+                return Err(format!(
+                    "AR232 PKGBUILD names {address}, which .SRCINFO does not"
+                ));
+            }
         }
         Ok(())
     }
@@ -250,6 +281,7 @@ pub fn check(
     project: &Project,
     tag: &str,
     release: &Release,
+    source_archive: Option<&Path>,
     released: &Files<'_>,
     current: &Files<'_>,
 ) -> Result<Verdict> {
@@ -282,7 +314,21 @@ pub fn check(
             project.archives
         ));
     }
+    let measured = source_archive
+        .map(|path| {
+            fs::read(path)
+                .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+                .map_err(|error| format!("AR232 cannot read {}: {error}", path.display()))
+        })
+        .transpose()?;
+    let source_archive_path = Project::source_archive_path(tag);
     for (name, sha) in &info.archives {
+        if *name == source_archive_path {
+            if measured.as_ref() != Some(sha) {
+                return Err(format!("AR232 the sha256 of {name} is not the served one"));
+            }
+            continue;
+        }
         if digests.get(name.as_str()) != Some(&sha.as_str()) {
             return Err(format!(
                 "AR232 the sha256 of {name} is not the released one"
@@ -346,6 +392,7 @@ mod tests {
             tag_prefix: "v".into(),
             package: "demo-bin".into(),
             archives: 2,
+            source_archive: false,
         }
     }
 
@@ -400,6 +447,7 @@ mod tests {
             &project(),
             tag,
             &release,
+            None,
             &Files {
                 pkgbuild: &new_p,
                 srcinfo: &new_s,
@@ -456,7 +504,7 @@ mod tests {
         assert!(refused(&good.0.replace("pkgver=1", "pkgver=2"), &good.1).contains("pkgver"));
         assert!(
             refused(&format!("{}curl https://elsewhere\n", good.0), &good.1)
-                .contains("names an address")
+                .contains("which .SRCINFO does not")
         );
         assert!(refused(&format!("{}pkgver=9.9.9\n", good.0), &good.1).contains("pkgver"));
         for extra in ["\tinstall = demo.install\n", "\tepoch = 1\n"] {
@@ -470,6 +518,73 @@ mod tests {
         assert!(
             refused(&good.0, &format!("{}\tsource = https://x\n", good.1))
                 .contains("no matching sha256sums")
+        );
+    }
+
+    #[test]
+    fn measures_the_source_archive_of_the_tag() {
+        let mut project = project();
+        project.archives = 1;
+        project.source_archive = true;
+        let folder = TempDir::new().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        fs::write(path("source"), "the source").unwrap();
+        let run = |project: &Project, archive: Option<&Path>, tag: &str, sha: &str| {
+            let url = format!("https://github.com/owner/demo/archive/refs/tags/{tag}.tar.gz");
+            let pkgbuild = format!(
+                "# Maintainer: owner <https://github.com/owner>\npkgname=demo-bin\npkgver=1.0.0\n\
+                 pkgrel=1\nurl=\"https://github.com/owner/demo\"\n\
+                 source=(\"$pkgname.tar.gz::{url}\")\nsha256sums=('{sha}')\n"
+            );
+            let srcinfo = format!(
+                "pkgbase = demo-bin\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\
+                 \tsource = demo-bin.tar.gz::{url}\n\tsha256sums = {sha}\n\npkgname = demo-bin\n"
+            );
+            let asset = |name: &str, text: &str| Asset {
+                name: name.into(),
+                digest: Some(format!("sha256:{:x}", Sha256::digest(text))),
+            };
+            let release = Release {
+                tag_name: "v1.0.0".into(),
+                is_draft: false,
+                is_prerelease: false,
+                assets: vec![
+                    asset("PKGBUILD", &pkgbuild),
+                    asset("demo.SRCINFO", &srcinfo),
+                ],
+            };
+            fs::write(path("P"), pkgbuild).unwrap();
+            fs::write(path("S"), srcinfo).unwrap();
+            let (new_p, new_s, absent) = (path("P"), path("S"), path("absent"));
+            check(
+                project,
+                "v1.0.0",
+                &release,
+                archive,
+                &Files {
+                    pkgbuild: &new_p,
+                    srcinfo: &new_s,
+                },
+                &Files {
+                    pkgbuild: &absent,
+                    srcinfo: &absent,
+                },
+            )
+        };
+        let source = path("source");
+        let archive = Some(source.as_path());
+        let sha = format!("{:x}", Sha256::digest("the source"));
+        assert!(run(&project, archive, "v1.0.0", &sha).is_ok());
+        let refused = |archive, tag: &str, sha: &str| run(&project, archive, tag, sha).unwrap_err();
+        assert!(refused(archive, "v1.0.0", &"c".repeat(64)).contains("not the served one"));
+        assert!(refused(None, "v1.0.0", &sha).contains("not the served one"));
+        assert!(refused(archive, "v0.9.0", &sha).contains("from v0.9.0"));
+        assert!(refused(archive, "main", &sha).contains("not a release of this project"));
+        project.source_archive = false;
+        assert!(
+            run(&project, archive, "v1.0.0", &sha)
+                .unwrap_err()
+                .contains("not a release of this project")
         );
     }
 

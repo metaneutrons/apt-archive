@@ -145,6 +145,10 @@ same release with the released SHA-256. An install script, an epoch, a foreign
 address, an older version and changed files under the same version are refused.
 PKGBUILD is never executed.
 
+A project with `source_archive = true` may also build from the archive GitHub
+makes from the tag. That archive is no release asset, so the check downloads and
+hashes it.
+
 ## AUR publication
 
 `publish-aur.yml` runs the same check and then pushes the two checked files:
