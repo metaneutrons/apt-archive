@@ -1,7 +1,12 @@
-//! Checks a project's Homebrew formula against its release and the tap.
-//! Nothing here writes, and the formula is only ever read as text.
+//! Checks a project's Homebrew formula against its release and the tap, and
+//! composes the receipt of a publication. Nothing here writes, and the formula
+//! is only ever read as text.
 
-use crate::manifest::Result;
+use crate::{
+    manifest::Result,
+    receipt::{self, Outcome, PublicState, Run},
+    release_time,
+};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -13,6 +18,9 @@ use std::{
 };
 
 const MAX_FORMULA_BYTES: u64 = 256 * 1024;
+/// The publish steps in the order they run. From `merge` on the tap may have
+/// changed.
+const STEPS: [&str; 6] = ["change", "token", "open", "wait", "merge", "verify"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,7 +64,7 @@ pub struct Asset {
     pub digest: Option<String>,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Action {
     Create,
@@ -64,7 +72,8 @@ pub enum Action {
     Unchanged,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Verdict {
     pub project: String,
     pub tag: String,
@@ -73,6 +82,36 @@ pub struct Verdict {
     pub sha256: String,
     pub tap_version: Option<String>,
     pub action: Action,
+}
+
+pub struct Request<'a> {
+    pub project: &'a str,
+    pub tag: &'a str,
+    pub check: &'a str,
+    pub publish: &'a str,
+    pub failed_step: Option<&'a str>,
+    pub verdict: Option<Verdict>,
+    pub pull_request: Option<u64>,
+    pub run: Run,
+    pub finished_epoch: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Receipt {
+    pub schema_version: u32,
+    pub channel: &'static str,
+    /// The tap. The field shares its name with the receipts of the archives.
+    pub domain: String,
+    pub project: String,
+    pub source_repo: String,
+    pub tag: String,
+    pub result: Outcome,
+    pub failed_step: Option<String>,
+    pub public_state: PublicState,
+    pub verdict: Option<Verdict>,
+    pub pull_request: Option<u64>,
+    pub run: Run,
+    pub finished_at: String,
 }
 
 fn pattern(text: &str) -> Regex {
@@ -287,6 +326,69 @@ pub fn check(
     })
 }
 
+/// One receipt per publication run, for failures as well.
+pub fn compose(channel: &Channel, request: Request<'_>) -> Result<Receipt> {
+    let project = channel.project(request.project)?;
+    project.version(request.tag)?;
+    if let Some(verdict) = &request.verdict
+        && (verdict.project != request.project || verdict.tag != request.tag)
+    {
+        return Err("AR204 the verdict belongs to another request".into());
+    }
+    let (result, failed_step, public_state) = judge(&request)?;
+    receipt::validate_run(&request.run)?;
+    Ok(Receipt {
+        schema_version: receipt::SCHEMA_VERSION,
+        channel: "homebrew",
+        domain: channel.tap.repository.clone(),
+        project: project.name.clone(),
+        source_repo: project.source_repo.clone(),
+        tag: request.tag.to_string(),
+        result,
+        failed_step,
+        public_state,
+        verdict: request.verdict,
+        pull_request: request.pull_request,
+        run: request.run,
+        finished_at: release_time::rfc3339(request.finished_epoch)?,
+    })
+}
+
+fn judge(request: &Request<'_>) -> Result<(Outcome, Option<String>, PublicState)> {
+    let check = receipt::outcome(request.check)?;
+    if check != Some(Outcome::Success) {
+        return Ok((
+            check.unwrap_or(Outcome::Failure),
+            Some("check".into()),
+            PublicState::Unchanged,
+        ));
+    }
+    let verdict = request
+        .verdict
+        .as_ref()
+        .ok_or("AR204 a successful check must carry its verdict")?;
+    match receipt::outcome(request.publish)? {
+        Some(Outcome::Success) if verdict.action != Action::Unchanged => {
+            Ok((Outcome::Success, None, PublicState::Verified))
+        }
+        // The check itself read the tap and found the same bytes.
+        None if verdict.action == Action::Unchanged => {
+            Ok((Outcome::Success, None, PublicState::Verified))
+        }
+        Some(Outcome::Success) | None => {
+            Err("AR204 the publish result contradicts the verdict".into())
+        }
+        Some(result) => {
+            let step = request.failed_step.filter(|step| STEPS.contains(step));
+            let state = match step {
+                Some("change" | "token" | "open" | "wait") => PublicState::Unchanged,
+                _ => PublicState::Unverified,
+            };
+            Ok((result, step.map(str::to_string), state))
+        }
+    }
+}
+
 fn order(version: &str) -> Vec<u32> {
     version
         .split('.')
@@ -459,6 +561,69 @@ mod tests {
         for tag in ["1.0.0", "v1.0", "v1.0.0-rc.1", "v01.0.0", "v1.0.0/x"] {
             assert!(project().version(tag).is_err(), "{tag}");
         }
+    }
+
+    #[test]
+    fn a_receipt_tells_what_the_tap_shows() {
+        let channel = Channel {
+            tap: Tap {
+                repository: "owner/homebrew-tap".into(),
+                branch: "main".into(),
+            },
+            projects: vec![project()],
+        };
+        let text = formula("1.0.0", 'b');
+        let judged = |check: &str, publish: &str, step: Option<&str>, tap: Option<&str>| {
+            compose(
+                &channel,
+                Request {
+                    project: "demo-cli",
+                    tag: "v1.0.0",
+                    check,
+                    publish,
+                    failed_step: step,
+                    verdict: (check == "success")
+                        .then(|| run("1.0.0", &text, &release("1.0.0", &text), tap).unwrap()),
+                    pull_request: None,
+                    run: Run {
+                        repository: "owner/hub".into(),
+                        id: 7,
+                        attempt: 1,
+                        event: "workflow_dispatch".into(),
+                        actor: "owner".into(),
+                        commit: "a".repeat(40),
+                        url: "https://github.com/owner/hub/actions/runs/7/attempts/1".into(),
+                    },
+                    finished_epoch: 1_800_000_000,
+                },
+            )
+            .map(|receipt| (receipt.result, receipt.public_state))
+        };
+        let same = Some(text.as_str());
+        assert_eq!(
+            judged("success", "success", None, None).unwrap(),
+            (Outcome::Success, PublicState::Verified)
+        );
+        assert_eq!(
+            judged("success", "skipped", None, same).unwrap(),
+            (Outcome::Success, PublicState::Verified)
+        );
+        assert_eq!(
+            judged("failure", "skipped", None, None).unwrap(),
+            (Outcome::Failure, PublicState::Unchanged)
+        );
+        assert_eq!(
+            judged("success", "failure", Some("wait"), None).unwrap(),
+            (Outcome::Failure, PublicState::Unchanged)
+        );
+        for step in [Some("merge"), Some("verify"), Some("else"), None] {
+            assert_eq!(
+                judged("success", "failure", step, None).unwrap(),
+                (Outcome::Failure, PublicState::Unverified)
+            );
+        }
+        assert!(judged("success", "skipped", None, None).is_err());
+        assert!(judged("success", "success", None, same).is_err());
     }
 
     #[test]

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
-const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 1;
 /// The publish steps in the order they run. A name outside this list never
 /// reaches a receipt.
 const STEPS: [&str; 9] = [
@@ -221,7 +221,7 @@ fn judge(
 }
 
 /// `skipped` yields `None`: the job never ran.
-fn outcome(value: &str) -> Result<Option<Outcome>> {
+pub(crate) fn outcome(value: &str) -> Result<Option<Outcome>> {
     match value {
         "success" => Ok(Some(Outcome::Success)),
         "failure" => Ok(Some(Outcome::Failure)),
@@ -231,7 +231,7 @@ fn outcome(value: &str) -> Result<Option<Outcome>> {
     }
 }
 
-fn validate_run(run: &Run) -> Result<()> {
+pub(crate) fn validate_run(run: &Run) -> Result<()> {
     let commit = run.commit.len() == 40 && run.commit.bytes().all(|byte| byte.is_ascii_hexdigit());
     if run.id == 0 || run.attempt == 0 || !commit {
         return Err("AR181 the run identity is malformed".into());

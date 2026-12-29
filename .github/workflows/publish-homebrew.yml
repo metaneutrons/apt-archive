@@ -1,0 +1,215 @@
+name: Publish Homebrew
+
+# Brings the formula of one published release into the tap. A project starts
+# this after its release is public; the same request may be repeated at any
+# time and changes nothing once the tap carries the formula.
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Project name from channels/homebrew.toml
+        required: true
+        type: string
+      tag:
+        description: Published release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One tap, one writer. Waiting requests queue up instead of replacing each other.
+concurrency:
+  group: publish-homebrew
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  # Runs the tap's README generator, so this job holds no credential.
+  check:
+    name: Check the formula against release and tap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      project: ${{ steps.request.outputs.project }}
+      tag: ${{ steps.request.outputs.tag }}
+      action: ${{ steps.compare.outputs.action }}
+      verdict: ${{ steps.compare.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the pinned Rust archive tool
+        run: cargo build --release --locked
+
+      - name: Validate the request
+        id: request
+        env:
+          PROJECT: ${{ inputs.project }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          target/release/apt-archive-tool homebrew-project \
+            --channel channels/homebrew.toml --project "$PROJECT" --tag "$TAG" > /dev/null
+          printf 'project=%s\ntag=%s\n' "$PROJECT" "$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Compare
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT: ${{ steps.request.outputs.project }}
+          TAG: ${{ steps.request.outputs.tag }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/homebrew"
+          scripts/check-homebrew.sh --project "$PROJECT" --tag "$TAG" --output-dir "$out"
+          cat "$out/tap.diff"
+          printf 'action=%s\nverdict=%s\n' "$(jq -r .action "$out/verdict.json")" \
+            "$(jq -c . "$out/verdict.json")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.compare.outputs.action != 'unchanged'
+        with:
+          name: change
+          path: ${{ runner.temp }}/homebrew/change
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Carry the formula into the tap
+    needs: check
+    if: needs.check.outputs.action == 'create' || needs.check.outputs.action == 'update'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    # Admits main only and holds the key of the tap App, nothing else.
+    environment: release-homebrew
+    outputs:
+      failed_step: ${{ steps.locate.outputs.failed_step }}
+      number: ${{ steps.open.outputs.number }}
+    env:
+      CHANGE: ${{ github.workspace }}/change
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: change
+        with:
+          name: change
+          path: change
+
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: token
+        with:
+          client-id: ${{ vars.HOMEBREW_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
+          owner: metaneutrons
+          repositories: homebrew-tap
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open the pull request in the tap
+        id: open
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          set -euo pipefail
+          scripts/publish-homebrew.sh open --change-dir "$CHANGE"
+          printf 'number=%s\n' "$(cat "$CHANGE/number")" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the tap's own qualification
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/publish-homebrew.sh wait --change-dir "$CHANGE"
+
+      # A fresh token: the first one may be close to its expiry by now.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: merge_token
+        with:
+          client-id: ${{ vars.HOMEBREW_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
+          owner: metaneutrons
+          repositories: homebrew-tap
+          permission-contents: write
+          permission-pull-requests: write
+          permission-checks: read
+          permission-administration: read
+
+      - name: Merge exactly the qualified commit
+        id: merge
+        env:
+          GH_TOKEN: ${{ steps.merge_token.outputs.token }}
+        run: scripts/publish-homebrew.sh merge --change-dir "$CHANGE"
+
+      - name: Read the formula back from the tap
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/publish-homebrew.sh verify --change-dir "$CHANGE"
+
+      - name: Name the failed step
+        id: locate
+        if: ${{ failure() || cancelled() }}
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: |
+          set -euo pipefail
+          failed=$(jq -r '. as $steps
+            | [("change", "token", "open", "wait", "merge_token", "merge", "verify")
+               | select($steps[.].outcome == "failure" or $steps[.].outcome == "cancelled")]
+            | first // "" | if . == "merge_token" then "token" else . end' <<< "$STEPS")
+          printf 'failed_step=%s\n' "$failed" >> "$GITHUB_OUTPUT"
+
+  # Runs after a failure too, and holds no publication credential.
+  receipt:
+    name: Record the run in the ledger
+    needs: [check, publish]
+    if: ${{ always() && needs.check.outputs.project != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-ledger
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the pinned Rust archive tool
+        run: cargo build --release --locked
+
+      - name: Compose the receipt
+        env:
+          PROJECT: ${{ needs.check.outputs.project }}
+          TAG: ${{ needs.check.outputs.tag }}
+          VERDICT: ${{ needs.check.outputs.verdict }}
+          CHECK_RESULT: ${{ needs.check.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          FAILED_STEP: ${{ needs.publish.outputs.failed_step }}
+          NUMBER: ${{ needs.publish.outputs.number }}
+        run: |
+          set -euo pipefail
+          target/release/apt-archive-tool homebrew-receipt \
+            --channel channels/homebrew.toml --project "$PROJECT" --tag "$TAG" \
+            --check-result "$CHECK_RESULT" --publish-result "$PUBLISH_RESULT" \
+            --failed-step "$FAILED_STEP" --verdict "$VERDICT" --pull-request "$NUMBER" \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" \
+            --actor "$GITHUB_TRIGGERING_ACTOR" --commit "$GITHUB_SHA" \
+            --finished-epoch "$(date -u +%s)" > "$RUNNER_TEMP/receipt.json"
+          cat "$RUNNER_TEMP/receipt.json"
+
+      - name: Append it to the ledger
+        env:
+          LEDGER_DEPLOY_KEY: ${{ secrets.LEDGER_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "$LEDGER_DEPLOY_KEY" ]] || { echo '::error::LEDGER_DEPLOY_KEY is not set'; exit 1; }
+          key="$RUNNER_TEMP/ledger.key"
+          trap 'rm -f -- "$key"' EXIT
+          umask 077
+          printf '%s\n' "$LEDGER_DEPLOY_KEY" > "$key"
+          ./scripts/append-receipt.sh --receipt "$RUNNER_TEMP/receipt.json" \
+            --remote git@github.com:metaneutrons/release-ledger.git --key-file "$key" \
+            --path "receipts/homebrew/homebrew-tap/$(date -u +%Y)/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
