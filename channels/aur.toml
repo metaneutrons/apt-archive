@@ -13,3 +13,13 @@ tag_prefix = "v"
 package = "ugos-cli-bin"
 # Archives the package installs from: x86_64 and aarch64.
 archives = 2
+
+[[projects]]
+name = "kreanx"
+source_repo = "metaneutrons/kreanx"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+package = "kreanx"
+# The package compiles the released source, one archive for both architectures.
+archives = 1
