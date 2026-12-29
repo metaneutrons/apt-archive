@@ -161,6 +161,20 @@ after 60 days without a commit, and only commits count as activity. The trigger
 comes from the project after its release, or from an external watchdog asking
 for a re-signature, both through `repository_dispatch`.
 
+## Receipts
+
+Every run whose request was accepted appends one JSON receipt to the private
+repository `release-ledger`, failed runs included. It names the project, the
+versions and checksums, the workflow run, the step that failed and what clients
+see: `verified`, `unchanged` or `unverified`. Only `unverified` needs somebody to
+look at the public archive.
+
+The receipt job runs after the publication, holds no publication credential and
+cannot undo anything. If it fails, the run turns red and the publication stands.
+Its deploy key reaches the ledger only and lives in the environment
+`release-ledger` as `LEDGER_DEPLOY_KEY`. A refused request, for example an
+unknown project, gets no receipt because nothing was attempted.
+
 ## Using an archive
 
 ```

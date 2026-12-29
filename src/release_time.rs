@@ -15,6 +15,13 @@ pub fn rfc2822(epoch: u64) -> Result<String> {
     Ok(stamp.to_rfc2822())
 }
 
+pub fn rfc3339(epoch: u64) -> Result<String> {
+    let seconds = i64::try_from(epoch).map_err(|_| "AR120 epoch out of range".to_string())?;
+    DateTime::<Utc>::from_timestamp(seconds, 0)
+        .map(|moment| moment.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .ok_or_else(|| "AR120 epoch out of range".to_string())
+}
+
 pub fn validate(
     manifest: &Manifest,
     release: &Path,

@@ -1,9 +1,9 @@
 use crate::{
     archive, handoff,
     manifest::{Manifest, Result},
-    release_time, snapshot,
+    receipt, release_time, snapshot,
 };
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
@@ -165,6 +165,50 @@ enum Commands {
         #[arg(long)]
         local_only: bool,
     },
+    ReceiptInventory {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long)]
+        archive_dir: PathBuf,
+        #[arg(long)]
+        publication_epoch: u64,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    Receipt(ReceiptArgs),
+}
+
+#[derive(Args)]
+struct ReceiptArgs {
+    #[arg(long)]
+    manifest: PathBuf,
+    #[arg(long)]
+    project: Option<String>,
+    #[arg(long)]
+    retire_project: Option<String>,
+    #[arg(long)]
+    preflight_result: String,
+    #[arg(long)]
+    publish_result: String,
+    #[arg(long)]
+    failed_step: Option<String>,
+    /// Compact JSON from `receipt-inventory`; empty when the run ended earlier.
+    #[arg(long)]
+    inventory: Option<String>,
+    #[arg(long)]
+    repository: String,
+    #[arg(long)]
+    run_id: u64,
+    #[arg(long)]
+    run_attempt: u64,
+    #[arg(long)]
+    event: String,
+    #[arg(long)]
+    actor: String,
+    #[arg(long)]
+    commit: String,
+    #[arg(long)]
+    finished_epoch: u64,
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, ValueEnum)]
@@ -395,7 +439,66 @@ pub fn run() -> Result<()> {
                 )?;
             }
         }
+        Commands::ReceiptInventory {
+            manifest,
+            archive_dir,
+            publication_epoch,
+            project,
+        } => {
+            let manifest = Manifest::load(&manifest)?;
+            let project = project.as_deref().filter(|value| !value.is_empty());
+            let inventory =
+                receipt::inventory(&manifest, &archive_dir, project, publication_epoch)?;
+            println!(
+                "{}",
+                serde_json::to_string(&inventory)
+                    .map_err(|error| format!("AR180 cannot encode the inventory: {error}"))?
+            );
+        }
+        Commands::Receipt(args) => write_receipt(&args)?,
     }
+    Ok(())
+}
+
+fn write_receipt(args: &ReceiptArgs) -> Result<()> {
+    // A workflow passes absent values as empty strings.
+    fn present(value: Option<&String>) -> Option<&str> {
+        value.map(String::as_str).filter(|value| !value.is_empty())
+    }
+    let manifest = Manifest::load(&args.manifest)?;
+    let inventory = present(args.inventory.as_ref())
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|error| format!("AR181 cannot parse the inventory: {error}"))?;
+    let receipt = receipt::compose(
+        &manifest,
+        receipt::Request {
+            project: present(args.project.as_ref()),
+            retire_project: present(args.retire_project.as_ref()),
+            preflight: &args.preflight_result,
+            publish: &args.publish_result,
+            failed_step: present(args.failed_step.as_ref()),
+            inventory,
+            run: receipt::Run {
+                repository: args.repository.clone(),
+                id: args.run_id,
+                attempt: args.run_attempt,
+                event: args.event.clone(),
+                actor: args.actor.clone(),
+                commit: args.commit.clone(),
+                url: format!(
+                    "https://github.com/{}/actions/runs/{}/attempts/{}",
+                    args.repository, args.run_id, args.run_attempt
+                ),
+            },
+            finished_epoch: args.finished_epoch,
+        },
+    )?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&receipt)
+            .map_err(|error| format!("AR181 cannot encode the receipt: {error}"))?
+    );
     Ok(())
 }
 
