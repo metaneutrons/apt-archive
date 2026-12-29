@@ -94,6 +94,22 @@ scripts/publish-archive.sh \
 `--preflight` performs all local, bucket, generation and immutable-object
 checks and writes nothing.
 
+## Homebrew dry run
+
+`check-homebrew.sh` shows what a release would change in the Homebrew tap. It
+holds no tap credential and writes only to its output directory. The workflow
+`homebrew.yml` runs the same script.
+
+```bash
+scripts/check-homebrew.sh --project cnlman --tag v0.3.0 --output-dir /new/check
+```
+
+Projects are declared in `channels/homebrew.toml`. The formula must be a release
+asset attested by the declared workflow at exactly this tag. Every archive it
+installs has to belong to the same release with the released SHA-256. An older
+version, or a different formula for the version already in the tap, is refused.
+The result is `create`, `update` or `unchanged`, plus the exact difference.
+
 ## Local acceptance
 
 ```bash
