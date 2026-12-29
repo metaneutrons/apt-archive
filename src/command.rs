@@ -1,5 +1,5 @@
 use crate::{
-    archive, handoff,
+    archive, handoff, homebrew,
     manifest::{Manifest, Result},
     receipt, release_time, snapshot,
 };
@@ -176,6 +176,27 @@ enum Commands {
         project: Option<String>,
     },
     Receipt(ReceiptArgs),
+    HomebrewProject {
+        #[arg(long)]
+        channel: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        tag: String,
+    },
+    /// Reads the release as JSON from stdin and writes nothing but the verdict.
+    HomebrewCheck {
+        #[arg(long)]
+        channel: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        tag: String,
+        #[arg(long)]
+        formula: PathBuf,
+        #[arg(long)]
+        tap_formula: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -456,6 +477,40 @@ pub fn run() -> Result<()> {
             );
         }
         Commands::Receipt(args) => write_receipt(&args)?,
+        Commands::HomebrewProject {
+            channel,
+            project,
+            tag,
+        } => {
+            let channel = homebrew::Channel::load(&channel)?;
+            let project = channel.project(&project)?;
+            project.version(&tag)?;
+            println!(
+                "{}\t{}\t{}\t{}\t{}",
+                project.source_repo,
+                project.release_workflow,
+                project.formula,
+                channel.tap.repository,
+                channel.tap.branch
+            );
+        }
+        Commands::HomebrewCheck {
+            channel,
+            project,
+            tag,
+            formula,
+            tap_formula,
+        } => {
+            let channel = homebrew::Channel::load(&channel)?;
+            let release: homebrew::Release = read_stdin_json()?;
+            let project = channel.project(&project)?;
+            let verdict = homebrew::check(project, &tag, &release, &formula, &tap_formula)?;
+            println!(
+                "{}",
+                serde_json::to_string(&verdict)
+                    .map_err(|error| format!("AR202 cannot encode the verdict: {error}"))?
+            );
+        }
     }
     Ok(())
 }

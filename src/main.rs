@@ -2,6 +2,7 @@ mod archive;
 mod command;
 mod deb;
 mod handoff;
+mod homebrew;
 mod manifest;
 mod process;
 mod receipt;

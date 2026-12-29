@@ -1,0 +1,17 @@
+# Projects whose Homebrew formula this repository accepts. The formula is built,
+# signed and attested by the project itself; here it is data that gets checked,
+# never code that gets run.
+
+[tap]
+repository = "metaneutrons/homebrew-tap"
+branch = "main"
+
+[[projects]]
+name = "cnlman"
+source_repo = "metaneutrons/cnlman"
+# The attestation has to name exactly this workflow at exactly the release tag.
+release_workflow = ".github/workflows/release.yml"
+tag_prefix = "v"
+formula = "cnlman"
+# Archives the formula installs from: macOS and Linux, Intel and ARM.
+archives = 4
