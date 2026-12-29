@@ -197,6 +197,65 @@ enum Commands {
         #[arg(long)]
         tap_formula: PathBuf,
     },
+    HomebrewReceipt(HomebrewReceiptArgs),
+}
+
+#[derive(Args)]
+struct HomebrewReceiptArgs {
+    #[arg(long)]
+    channel: PathBuf,
+    #[arg(long)]
+    project: String,
+    #[arg(long)]
+    tag: String,
+    #[arg(long)]
+    check_result: String,
+    #[arg(long)]
+    publish_result: String,
+    #[arg(long)]
+    failed_step: Option<String>,
+    /// JSON from `homebrew-check`; empty when the check failed.
+    #[arg(long)]
+    verdict: Option<String>,
+    #[arg(long)]
+    pull_request: Option<String>,
+    #[command(flatten)]
+    run: RunArgs,
+}
+
+#[derive(Args)]
+struct RunArgs {
+    #[arg(long)]
+    repository: String,
+    #[arg(long)]
+    run_id: u64,
+    #[arg(long)]
+    run_attempt: u64,
+    #[arg(long)]
+    event: String,
+    #[arg(long)]
+    actor: String,
+    #[arg(long)]
+    commit: String,
+    #[arg(long)]
+    finished_epoch: u64,
+}
+
+impl RunArgs {
+    fn describe(&self) -> receipt::Run {
+        receipt::Run {
+            repository: self.repository.clone(),
+            id: self.run_id,
+            attempt: self.run_attempt,
+            event: self.event.clone(),
+            actor: self.actor.clone(),
+            commit: self.commit.clone(),
+            url: format!(
+                "https://github.com/{}/actions/runs/{}/attempts/{}",
+                self.repository, self.run_id, self.run_attempt
+            ),
+        }
+    }
 }
 
 #[derive(Args)]
@@ -216,20 +275,8 @@ struct ReceiptArgs {
     /// Compact JSON from `receipt-inventory`; empty when the run ended earlier.
     #[arg(long)]
     inventory: Option<String>,
-    #[arg(long)]
-    repository: String,
-    #[arg(long)]
-    run_id: u64,
-    #[arg(long)]
-    run_attempt: u64,
-    #[arg(long)]
-    event: String,
-    #[arg(long)]
-    actor: String,
-    #[arg(long)]
-    commit: String,
-    #[arg(long)]
-    finished_epoch: u64,
+    #[command(flatten)]
+    run: RunArgs,
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, ValueEnum)]
@@ -477,6 +524,7 @@ pub fn run() -> Result<()> {
             );
         }
         Commands::Receipt(args) => write_receipt(&args)?,
+        Commands::HomebrewReceipt(args) => write_homebrew_receipt(&args)?,
         Commands::HomebrewProject {
             channel,
             project,
@@ -515,11 +563,44 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
+/// A workflow passes absent values as empty strings.
+fn present(value: Option<&String>) -> Option<&str> {
+    value.map(String::as_str).filter(|value| !value.is_empty())
+}
+
+fn write_homebrew_receipt(args: &HomebrewReceiptArgs) -> Result<()> {
+    let channel = homebrew::Channel::load(&args.channel)?;
+    let verdict = present(args.verdict.as_ref())
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|error| format!("AR204 cannot parse the verdict: {error}"))?;
+    let pull_request = present(args.pull_request.as_ref())
+        .map(str::parse)
+        .transpose()
+        .map_err(|error| format!("AR204 malformed pull request number: {error}"))?;
+    let receipt = homebrew::compose(
+        &channel,
+        homebrew::Request {
+            project: &args.project,
+            tag: &args.tag,
+            check: &args.check_result,
+            publish: &args.publish_result,
+            failed_step: present(args.failed_step.as_ref()),
+            verdict,
+            pull_request,
+            run: args.run.describe(),
+            finished_epoch: args.run.finished_epoch,
+        },
+    )?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&receipt)
+            .map_err(|error| format!("AR204 cannot encode the receipt: {error}"))?
+    );
+    Ok(())
+}
+
 fn write_receipt(args: &ReceiptArgs) -> Result<()> {
-    // A workflow passes absent values as empty strings.
-    fn present(value: Option<&String>) -> Option<&str> {
-        value.map(String::as_str).filter(|value| !value.is_empty())
-    }
     let manifest = Manifest::load(&args.manifest)?;
     let inventory = present(args.inventory.as_ref())
         .map(serde_json::from_str)
@@ -534,19 +615,8 @@ fn write_receipt(args: &ReceiptArgs) -> Result<()> {
             publish: &args.publish_result,
             failed_step: present(args.failed_step.as_ref()),
             inventory,
-            run: receipt::Run {
-                repository: args.repository.clone(),
-                id: args.run_id,
-                attempt: args.run_attempt,
-                event: args.event.clone(),
-                actor: args.actor.clone(),
-                commit: args.commit.clone(),
-                url: format!(
-                    "https://github.com/{}/actions/runs/{}/attempts/{}",
-                    args.repository, args.run_id, args.run_attempt
-                ),
-            },
-            finished_epoch: args.finished_epoch,
+            run: args.run.describe(),
+            finished_epoch: args.run.finished_epoch,
         },
     )?;
     println!(

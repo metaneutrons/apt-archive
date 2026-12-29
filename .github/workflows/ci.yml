@@ -47,6 +47,9 @@ jobs:
       - name: The ledger only grows
         run: scripts/test-append-receipt.sh
 
+      - name: The tap changes only after its own qualification
+        run: scripts/test-publish-homebrew.sh
+
       - name: Domain manifests satisfy the Rust contract
         run: |
           set -euo pipefail

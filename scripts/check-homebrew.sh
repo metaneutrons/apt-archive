@@ -5,8 +5,9 @@
 #   check-homebrew.sh --project <name> --tag <tag> --output-dir <new directory>
 #
 # It needs a GH_TOKEN with public read access and no publication credential.
-# The formula is compared, never evaluated. Afterwards the directory holds
-# formula.rb, the verdict and the exact difference to the tap.
+# The formula is compared, never evaluated. Afterwards the directory holds the
+# verdict, the exact difference to the tap and, for a change, change/ with all
+# that publish-homebrew.sh needs.
 set -euo pipefail
 
 fail() { printf '::error::AR210 %s\n' "$*" >&2; exit 1; }
@@ -68,6 +69,7 @@ target="$output/tap/Formula/$formula.rb"
 install -m 0644 "$output/formula.rb" "$target"
 (cd "$output/tap" && scripts/generate-readme.sh README.md) \
   || fail 'the tap cannot generate its README'
+base=$(git -C "$output/tap" rev-parse HEAD)
 git -C "$output/tap" add --all
 git -C "$output/tap" diff --cached --name-only > "$output/changed"
 git -C "$output/tap" diff --cached > "$output/tap.diff"
@@ -82,6 +84,13 @@ else
       || fail "unexpected change to $path"
   done < "$output/changed"
   grep -Fxq "Formula/$formula.rb" "$output/changed" || fail 'the formula would not change'
+  mkdir "$output/change"
+  cp "$target" "$output/change/formula.rb"
+  cp "$output/tap/README.md" "$output/change/README.md"
+  jq -n --arg tap "$tap" --arg branch "$branch" --arg base "$base" \
+    --arg source_repo "$source_repo" --slurpfile verdict "$output/verdict.json" \
+    '{$tap, $branch, $base, $source_repo} + ($verdict[0] | {project, tag, version, formula, sha256})' \
+    > "$output/change/plan.json"
 fi
 
 cat "$output/verdict.json"

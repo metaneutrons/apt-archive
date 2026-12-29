@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Carries one checked change into the Homebrew tap, in four separate steps.
+#
+#   publish-homebrew.sh <open|wait|merge|verify> --change-dir <directory>
+#
+# The directory comes from check-homebrew.sh. Only `open` and `merge` need the
+# token of the tap App in GH_TOKEN; `wait` and `verify` read public state. No
+# code from the tap or a project runs here. The formula reaches the tap's main
+# only through a pull request that the tap's own qualification has passed.
+set -euo pipefail
+
+fail() { printf '::error::AR220 %s\n' "$*" >&2; exit 1; }
+
+step=${1:-}
+[[ $# -eq 3 && "$2" == --change-dir && -d "$3" ]] \
+  || fail 'usage: publish-homebrew.sh <open|wait|merge|verify> --change-dir <directory>'
+change=$(cd -- "$3" && pwd -P)
+readonly check='Formula qualification'
+
+field() { jq -er --arg name "$1" '.[$name] | strings' "$change/plan.json" || fail "the plan carries no $1"; }
+tap=$(field tap); branch=$(field branch); base=$(field base)
+project=$(field project); version=$(field version); tag=$(field tag)
+formula=$(field formula); source_repo=$(field source_repo); sha256=$(field sha256)
+[[ "$(sha256sum "$change/formula.rb" | cut -d' ' -f1)" == "$sha256" ]] \
+  || fail 'the formula is not the one that was checked'
+
+opened() { cat "$change/$1" 2>/dev/null || fail "there is no $1, run open first"; }
+# The newest run of the required check on one commit: "<status> <conclusion>".
+qualification() {
+  gh api "repos/$tap/commits/$1/check-runs?check_name=${check// /%20}&filter=latest" \
+    --jq '.check_runs | map(select(.app.slug == "github-actions")) | max_by(.id)
+          | if . == null then "absent none" else "\(.status) \(.conclusion // "none")" end'
+}
+
+case "$step" in
+  open)
+    reached=$(gh api installation/repositories --jq '[.repositories[].full_name] | sort | join(",")')
+    [[ "$reached" == "$tap" ]] || fail "the token reaches '$reached' instead of exactly $tap"
+    login='metaneutrons-homebrew[bot]'
+    id=$(gh api "users/metaneutrons-homebrew%5Bbot%5D" --jq .id)
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    git clone --quiet --depth 1 --branch "$branch" "https://github.com/$tap.git" "$work/tap"
+    [[ "$(git -C "$work/tap" rev-parse HEAD)" == "$base" ]] \
+      || fail 'the tap has moved since the check; start the whole workflow again'
+    install -m 0644 "$change/formula.rb" "$work/tap/Formula/$formula.rb"
+    install -m 0644 "$change/README.md" "$work/tap/README.md"
+    # This branch belongs to this workflow, so a retry may replace it.
+    head_branch="release-hub/$project-$version"
+    cd "$work/tap"
+    git checkout --quiet -b "$head_branch"
+    git add -- "Formula/$formula.rb" README.md
+    git -c user.name="$login" -c user.email="${id}+${login}@users.noreply.github.com" \
+      -c commit.gpgsign=false commit --quiet -m "$project $version"
+    git push --quiet --force "https://x-access-token:${GH_TOKEN}@github.com/$tap.git" "HEAD:refs/heads/$head_branch"
+    git rev-parse HEAD > "$change/head"
+    number=$(gh pr list --repo "$tap" --head "$head_branch" --state open --json number --jq '.[0].number // empty')
+    if [[ -z "$number" ]]; then
+      url=$(gh pr create --repo "$tap" --base "$branch" --head "$head_branch" --title "$project $version" \
+        --body "Formula from the attested release $tag of $source_repo, published by ${GITHUB_REPOSITORY:-release-hub}.")
+      number=${url##*/}
+    fi
+    [[ "$number" =~ ^[0-9]+$ ]] || fail 'no pull request number'
+    printf '%s\n' "$number" > "$change/number"
+    printf 'opened https://github.com/%s/pull/%s\n' "$tap" "$number"
+    ;;
+  wait)
+    head=$(opened head)
+    deadline=$((SECONDS + ${WAIT_SECONDS:-3000})); errors=0
+    while :; do
+      if state=$(qualification "$head"); then
+        errors=0
+        case "$state" in
+          'completed success') printf '%s passed\n' "$check"; exit 0 ;;
+          completed*) fail "$check ended with '${state#completed }'" ;;
+        esac
+      else
+        errors=$((errors + 1))
+        ((errors < 5)) || fail 'the API did not answer five times in a row'
+      fi
+      ((SECONDS < deadline)) || fail "$check is still '${state:-unknown}' after the time limit"
+      sleep "${POLL_SECONDS:-30}"
+    done
+    ;;
+  merge)
+    head=$(opened head); number=$(opened number)
+    contexts=$(gh api "repos/$tap/branches/$branch/protection" --jq '[.required_status_checks.contexts[]] | join(",")')
+    [[ ",$contexts," == *",$check,"* ]] || fail "'$check' is no longer required on $tap"
+    [[ "$(qualification "$head")" == 'completed success' ]] || fail "'$check' has not passed on $head"
+    # Merges only the commit that was qualified.
+    gh pr merge "$number" --repo "$tap" --squash --delete-branch --match-head-commit "$head"
+    ;;
+  verify)
+    # Byte for byte between two files; a substitution would drop the newline.
+    for _ in 1 2 3 4 5 6; do
+      gh api -H 'Accept: application/vnd.github.raw+json' \
+        "repos/$tap/contents/Formula/$formula.rb?ref=$branch" > "$change/published.rb"
+      if cmp -s "$change/published.rb" "$change/formula.rb"; then
+        printf '%s carries exactly the attested formula of %s\n' "$tap" "$tag"
+        exit 0
+      fi
+      sleep "${POLL_SECONDS:-10}"
+    done
+    fail "$tap does not carry the checked formula"
+    ;;
+  *) fail "unknown step: $step" ;;
+esac

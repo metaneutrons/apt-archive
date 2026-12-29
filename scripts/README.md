@@ -110,6 +110,27 @@ installs has to belong to the same release with the released SHA-256. An older
 version, or a different formula for the version already in the tap, is refused.
 The result is `create`, `update` or `unchanged`, plus the exact difference.
 
+## Homebrew publication
+
+`publish-homebrew.yml` runs the same check and then carries the change into the
+tap. A project starts it after its release is public:
+
+```bash
+gh workflow run publish-homebrew.yml -R metaneutrons/release-hub \
+  -f project=cnlman -f tag=v0.3.0
+```
+
+`publish-homebrew.sh` opens a pull request in the tap, waits for the tap's own
+qualification, merges exactly the qualified commit and compares the published
+formula byte for byte. The key of the tap App exists only in the environment
+`release-homebrew`. The checking job, which runs the tap's README generator,
+holds no credential.
+
+Every run leaves a receipt under `receipts/homebrew/` in the ledger, failures
+included. `public_state` says what the tap shows: `verified`, `unchanged` or, if
+the run ended during or after the merge, `unverified`. A failed run is repeated
+with the same command; if the tap already carries the formula, nothing changes.
+
 ## Local acceptance
 
 ```bash
