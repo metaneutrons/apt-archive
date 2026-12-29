@@ -1,0 +1,176 @@
+name: Publish AUR
+
+# Brings the package of one published release into the AUR. A project starts
+# this after its release is public; the same request may be repeated at any
+# time and changes nothing once the AUR carries the package.
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Project name from channels/aur.toml
+        required: true
+        type: string
+      tag:
+        description: Published release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One key, one writer. Waiting requests queue up instead of replacing each other.
+concurrency:
+  group: publish-aur
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  # Reads files of the release, so this job holds no credential.
+  check:
+    name: Check the package against release and AUR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      project: ${{ steps.request.outputs.project }}
+      tag: ${{ steps.request.outputs.tag }}
+      package: ${{ steps.request.outputs.package }}
+      action: ${{ steps.compare.outputs.action }}
+      verdict: ${{ steps.compare.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the pinned Rust archive tool
+        run: cargo build --release --locked
+
+      - name: Validate the request
+        id: request
+        env:
+          PROJECT: ${{ inputs.project }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          row=$(target/release/apt-archive-tool aur-project \
+            --channel channels/aur.toml --project "$PROJECT" --tag "$TAG")
+          printf 'project=%s\ntag=%s\npackage=%s\n' "$PROJECT" "$TAG" "${row##*$'\t'}" >> "$GITHUB_OUTPUT"
+
+      - name: Compare
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT: ${{ steps.request.outputs.project }}
+          TAG: ${{ steps.request.outputs.tag }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/aur"
+          scripts/check-aur.sh --project "$PROJECT" --tag "$TAG" --output-dir "$out"
+          cat "$out/aur.diff"
+          printf 'action=%s\nverdict=%s\n' "$(jq -r .action "$out/verdict.json")" \
+            "$(jq -c . "$out/verdict.json")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.compare.outputs.action != 'unchanged'
+        with:
+          name: change
+          path: ${{ runner.temp }}/aur/change
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Carry the package into the AUR
+    needs: check
+    if: needs.check.outputs.action == 'create' || needs.check.outputs.action == 'update'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Admits main only and holds the AUR key, nothing else.
+    environment: release-aur
+    outputs:
+      failed_step: ${{ steps.locate.outputs.failed_step }}
+    env:
+      CHANGE: ${{ github.workspace }}/change
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: change
+        with:
+          name: change
+          path: change
+
+      # Public at once: the AUR has neither a pull request nor a gate.
+      - name: Push exactly the checked files
+        id: push
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: scripts/publish-aur.sh push --change-dir "$CHANGE"
+
+      - name: Read the package back from the AUR
+        id: verify
+        run: scripts/publish-aur.sh verify --change-dir "$CHANGE"
+
+      - name: Name the failed step
+        id: locate
+        if: ${{ failure() || cancelled() }}
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: |
+          set -euo pipefail
+          failed=$(jq -r '. as $steps
+            | [("change", "push", "verify")
+               | select($steps[.].outcome == "failure" or $steps[.].outcome == "cancelled")]
+            | first // ""' <<< "$STEPS")
+          printf 'failed_step=%s\n' "$failed" >> "$GITHUB_OUTPUT"
+
+  # Runs after a failure too, and holds no publication credential.
+  receipt:
+    name: Record the run in the ledger
+    needs: [check, publish]
+    if: ${{ always() && needs.check.outputs.project != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-ledger
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the pinned Rust archive tool
+        run: cargo build --release --locked
+
+      - name: Compose the receipt
+        env:
+          PROJECT: ${{ needs.check.outputs.project }}
+          TAG: ${{ needs.check.outputs.tag }}
+          VERDICT: ${{ needs.check.outputs.verdict }}
+          CHECK_RESULT: ${{ needs.check.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          FAILED_STEP: ${{ needs.publish.outputs.failed_step }}
+        run: |
+          set -euo pipefail
+          target/release/apt-archive-tool aur-receipt \
+            --channel channels/aur.toml --project "$PROJECT" --tag "$TAG" \
+            --check-result "$CHECK_RESULT" --publish-result "$PUBLISH_RESULT" \
+            --failed-step "$FAILED_STEP" --verdict "$VERDICT" \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" \
+            --actor "$GITHUB_TRIGGERING_ACTOR" --commit "$GITHUB_SHA" \
+            --finished-epoch "$(date -u +%s)" > "$RUNNER_TEMP/receipt.json"
+          cat "$RUNNER_TEMP/receipt.json"
+
+      - name: Append it to the ledger
+        env:
+          LEDGER_DEPLOY_KEY: ${{ secrets.LEDGER_DEPLOY_KEY }}
+          PACKAGE: ${{ needs.check.outputs.package }}
+        run: |
+          set -euo pipefail
+          [[ -n "$LEDGER_DEPLOY_KEY" ]] || { echo '::error::LEDGER_DEPLOY_KEY is not set'; exit 1; }
+          key="$RUNNER_TEMP/ledger.key"
+          trap 'rm -f -- "$key"' EXIT
+          umask 077
+          printf '%s\n' "$LEDGER_DEPLOY_KEY" > "$key"
+          ./scripts/append-receipt.sh --receipt "$RUNNER_TEMP/receipt.json" \
+            --remote git@github.com:metaneutrons/release-ledger.git --key-file "$key" \
+            --path "receipts/aur/$PACKAGE/$(date -u +%Y)/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"

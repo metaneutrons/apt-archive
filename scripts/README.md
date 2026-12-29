@@ -105,7 +105,7 @@ scripts/check-homebrew.sh --project cnlman --tag v0.3.0 --output-dir /new/check
 ```
 
 Projects are declared in `channels/homebrew.toml`. The formula must be a release
-asset attested by the declared workflow at exactly this tag. Every archive it
+asset attested by the declared workflow for the tagged commit. Every archive it
 installs has to belong to the same release with the released SHA-256. An older
 version, or a different formula for the version already in the tap, is refused.
 The result is `create`, `update` or `unchanged`, plus the exact difference.
@@ -144,6 +144,26 @@ attested release assets, agree with each other and install only archives of the
 same release with the released SHA-256. An install script, an epoch, a foreign
 address, an older version and changed files under the same version are refused.
 PKGBUILD is never executed.
+
+## AUR publication
+
+`publish-aur.yml` runs the same check and then pushes the two checked files:
+
+```bash
+gh workflow run publish-aur.yml -R metaneutrons/release-hub \
+  -f project=ugos-cli -f tag=v0.29.0
+```
+
+The AUR has no pull request and no gate, so a push is public at once.
+`publish-aur.sh` therefore pushes only if the AUR still stands where the check
+saw it, never forces, and afterwards compares both files byte for byte and the
+version the AUR reports. That the package builds is for the project to prove
+before it publishes the release.
+
+The AUR key exists only in the environment `release-aur`. It cannot be limited
+to one package. The host keys are pinned in `channels/aur.known_hosts`.
+Receipts are kept under `receipts/aur/<package>/`; from the push on, a failed
+run counts as `unverified`. A failed run is repeated with the same command.
 
 ## Local acceptance
 

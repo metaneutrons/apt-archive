@@ -8,3 +8,6 @@ paths:
   .github/workflows/publish-homebrew.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/publish-aur.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

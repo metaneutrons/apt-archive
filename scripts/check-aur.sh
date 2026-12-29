@@ -5,8 +5,8 @@
 #   check-aur.sh --project <name> --tag <tag> --output-dir <new directory>
 #
 # It needs a GH_TOKEN with public read access and no AUR key. PKGBUILD is
-# compared, never executed. Afterwards the directory holds the verdict and the
-# exact difference to the AUR.
+# compared, never executed. Afterwards the directory holds the verdict, the
+# exact difference to the AUR and, if there is one, the change to publish.
 set -euo pipefail
 
 fail() { printf '::error::AR240 %s\n' "$*" >&2; exit 1; }
@@ -72,6 +72,8 @@ done < <(git -C "$output/aur" ls-files)
   --pkgbuild "$output/PKGBUILD" --srcinfo "$output/$project.SRCINFO" --aur "$output/aur" \
   < "$output/release.json" > "$output/verdict.json" || fail 'the package was refused'
 
+# Empty for a package the AUR does not have yet.
+base=$(git -C "$output/aur" rev-parse --verify --quiet HEAD || true)
 install -m 0644 "$output/PKGBUILD" "$output/aur/PKGBUILD"
 install -m 0644 "$output/$project.SRCINFO" "$output/aur/.SRCINFO"
 git -C "$output/aur" add --all
@@ -80,5 +82,12 @@ if [[ "$(jq -r .action "$output/verdict.json")" == unchanged ]]; then
   [[ ! -s "$output/aur.diff" ]] || fail 'the package is unchanged, but the AUR would change'
 else
   [[ -s "$output/aur.diff" ]] || fail 'the AUR would not change'
+  mkdir "$output/change"
+  cp "$output/PKGBUILD" "$output/change/PKGBUILD"
+  # Without the dot: an artifact upload leaves hidden files out.
+  cp "$output/$project.SRCINFO" "$output/change/SRCINFO"
+  jq --arg base "$base" \
+    '{$base} + {project, tag, package, version, pkgbuild_sha256, srcinfo_sha256}' \
+    "$output/verdict.json" > "$output/change/plan.json"
 fi
 cat "$output/verdict.json"

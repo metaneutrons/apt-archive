@@ -50,6 +50,9 @@ jobs:
       - name: The tap changes only after its own qualification
         run: scripts/test-publish-homebrew.sh
 
+      - name: The AUR receives exactly the checked files
+        run: scripts/test-publish-aur.sh
+
       - name: Domain manifests satisfy the Rust contract
         run: |
           set -euo pipefail

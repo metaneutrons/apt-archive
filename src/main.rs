@@ -1,5 +1,6 @@
 mod archive;
 mod aur;
+mod channel;
 mod command;
 mod deb;
 mod handoff;
