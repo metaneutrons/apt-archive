@@ -152,15 +152,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: release-${{ needs.preflight.outputs.domain }}
+    outputs:
+      inventory: ${{ steps.inventory.outputs.json }}
+      failed_step: ${{ steps.locate.outputs.failed_step }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Build the pinned Rust archive tool
+        id: build
         run: cargo build --release --locked
 
       - name: Acquire the pinned cosign verifier for ami-rust
+        id: cosign
         if: needs.preflight.outputs.project == 'ami-rust'
         run: |
           set -euo pipefail
@@ -176,6 +181,7 @@ jobs:
           printf '%s\n' "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
       - name: Fetch the packages and verify their attestation
+        id: fetch
         if: needs.preflight.outputs.project != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -187,6 +193,7 @@ jobs:
             --pool-dir "$RUNNER_TEMP/incoming"
 
       - name: Restore the signed domain and merge only the requested import
+        id: restore
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -208,6 +215,7 @@ jobs:
             "${import_args[@]}"
 
       - name: Render the archive
+        id: render
         run: |
           set -euo pipefail
           # Created internally and only after the fetch and the environment
@@ -223,6 +231,7 @@ jobs:
             --publication-epoch "$publication_epoch"
 
       - name: Sign it
+        id: sign
         env:
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
           APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
@@ -241,7 +250,21 @@ jobs:
             --private-key "$key" --passphrase-file "$pass" \
             --publication-epoch "$PUBLICATION_EPOCH"
 
+      # Measured before the first write: if this fails, nothing has changed yet.
+      - name: Take the inventory for the receipt
+        id: inventory
+        env:
+          IN_PROJECT: ${{ needs.preflight.outputs.project }}
+        run: |
+          set -euo pipefail
+          json=$(target/release/apt-archive-tool receipt-inventory \
+            --manifest "domains/${{ needs.preflight.outputs.domain }}/manifest.toml" \
+            --archive-dir "$RUNNER_TEMP/archive" \
+            --publication-epoch "$PUBLICATION_EPOCH" --project "$IN_PROJECT")
+          printf 'json=%s\n' "$json" >> "$GITHUB_OUTPUT"
+
       - name: Publish it, objects before metadata
+        id: publish
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -254,6 +277,7 @@ jobs:
             --publication-epoch "$PUBLICATION_EPOCH"
 
       - name: Verify what a client receives
+        id: verify
         run: |
           set -euo pipefail
           # Against the public URL, not against the bucket: what is checked is
@@ -262,3 +286,71 @@ jobs:
             --manifest "domains/${{ needs.preflight.outputs.domain }}/manifest.toml" \
             --archive-dir "$RUNNER_TEMP/archive" \
             --publication-epoch "$PUBLICATION_EPOCH"
+
+      - name: Name the step that ended the run
+        id: locate
+        if: ${{ !success() }}
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: |
+          set -euo pipefail
+          failed=$(jq -r '. as $steps
+            | [("build", "cosign", "fetch", "restore", "render", "sign",
+                "inventory", "publish", "verify")
+               | select($steps[.].outcome == "failure" or $steps[.].outcome == "cancelled")]
+            | first // ""' <<< "$STEPS")
+          printf 'failed_step=%s\n' "$failed" >> "$GITHUB_OUTPUT"
+
+  # Runs after a failure too, and holds no publication credential. A missing
+  # receipt turns the run red; what was published stays published.
+  receipt:
+    name: Record the run in the ledger
+    needs: [preflight, publish]
+    if: ${{ always() && needs.preflight.outputs.domain != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-ledger
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the pinned Rust archive tool
+        run: cargo build --release --locked
+
+      - name: Compose the receipt
+        env:
+          DOMAIN: ${{ needs.preflight.outputs.domain }}
+          IN_PROJECT: ${{ needs.preflight.outputs.project }}
+          IN_RETIRE_PROJECT: ${{ needs.preflight.outputs.retire_project }}
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          FAILED_STEP: ${{ needs.publish.outputs.failed_step }}
+          INVENTORY: ${{ needs.publish.outputs.inventory }}
+        run: |
+          set -euo pipefail
+          target/release/apt-archive-tool receipt \
+            --manifest "domains/${DOMAIN}/manifest.toml" \
+            --project "$IN_PROJECT" --retire-project "$IN_RETIRE_PROJECT" \
+            --preflight-result "$PREFLIGHT_RESULT" --publish-result "$PUBLISH_RESULT" \
+            --failed-step "$FAILED_STEP" --inventory "$INVENTORY" \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" \
+            --actor "$GITHUB_TRIGGERING_ACTOR" --commit "$GITHUB_SHA" \
+            --finished-epoch "$(date -u +%s)" > "$RUNNER_TEMP/receipt.json"
+          cat "$RUNNER_TEMP/receipt.json"
+
+      - name: Append it to the ledger
+        env:
+          LEDGER_DEPLOY_KEY: ${{ secrets.LEDGER_DEPLOY_KEY }}
+          DOMAIN: ${{ needs.preflight.outputs.domain }}
+        run: |
+          set -euo pipefail
+          [[ -n "$LEDGER_DEPLOY_KEY" ]] || { echo '::error::LEDGER_DEPLOY_KEY is not set'; exit 1; }
+          key="$RUNNER_TEMP/ledger.key"
+          trap 'rm -f -- "$key"' EXIT
+          umask 077
+          printf '%s\n' "$LEDGER_DEPLOY_KEY" > "$key"
+          ./scripts/append-receipt.sh --receipt "$RUNNER_TEMP/receipt.json" \
+            --remote git@github.com:metaneutrons/release-ledger.git --key-file "$key" \
+            --path "receipts/apt/${DOMAIN}/$(date -u +%Y)/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"

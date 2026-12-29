@@ -4,6 +4,7 @@ mod deb;
 mod handoff;
 mod manifest;
 mod process;
+mod receipt;
 mod release_time;
 mod snapshot;
 

@@ -1,4 +1,4 @@
-use crate::{archive, deb, handoff, manifest::Manifest, snapshot};
+use crate::{archive, deb, handoff, manifest::Manifest, receipt, snapshot};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -69,6 +69,18 @@ fn signed_candidate_round_trip() {
         plan.entries.last().map(|entry| entry.key.as_str()),
         Some("dists/rolling/InRelease")
     );
+
+    let inventory = receipt::inventory(&manifest, &candidate, Some("demo"), epoch).unwrap();
+    assert_eq!(inventory.package_count, 2);
+    assert_eq!(inventory.artifacts.len(), 2);
+    let in_release = fs::read(candidate.join("dists/rolling/InRelease")).unwrap();
+    assert_eq!(
+        inventory.in_release_sha256,
+        format!("{:x}", Sha256::digest(&in_release))
+    );
+    let resigned = receipt::inventory(&manifest, &candidate, None, epoch).unwrap();
+    assert!(resigned.artifacts.is_empty());
+    assert!(receipt::inventory(&manifest, &candidate, Some("absent"), epoch).is_err());
 
     let package = candidate.join("pool/main/d/demo/demo_1.0.0_amd64.deb");
     let mut bytes = fs::read(&package).unwrap();
