@@ -37,7 +37,7 @@ channel="$root/channels/homebrew.toml"
 # Validates project and tag before either reaches gh or git.
 row=$("$tool" homebrew-project --channel "$channel" --project "$project" --tag "$tag") \
   || fail 'the request does not match the channel manifest'
-IFS=$'\t' read -r source_repo workflow formula tap branch <<< "$row"
+IFS=$'\t' read -r source_repo workflow source_ref formula tap branch <<< "$row"
 
 mkdir -p "$output"
 gh release view "$tag" -R "$source_repo" \
@@ -52,9 +52,9 @@ commit=$(gh api "repos/$source_repo/commits/refs/tags/$tag" --jq .sha) \
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "$tag does not resolve to a commit"
 
 # The anchor of trust: this file was built by this workflow, on a hosted
-# runner, from exactly this tag and the commit it names today.
+# runner, from the commit the tag names today.
 gh attestation verify "$output/formula.rb" --repo "$source_repo" \
-  --signer-workflow "$source_repo/$workflow" --source-ref "refs/tags/$tag" \
+  --signer-workflow "$source_repo/$workflow" --source-ref "$source_ref" \
   --source-digest "$commit" --deny-self-hosted-runners >/dev/null \
   || fail "the attestation of $formula.rb does not match $tag"
 

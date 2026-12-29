@@ -1,11 +1,12 @@
-//! Checks a project's Homebrew formula against its release and the tap, and
-//! composes the receipt of a publication. Nothing here writes, and the formula
-//! is only ever read as text.
+//! Checks a project's Homebrew formula against its release and the tap. Nothing
+//! here writes, and the formula is only ever read as text.
 
 use crate::{
+    channel::{
+        Action, NAME, PREFIX, REPOSITORY, Release, Source, Steps, Target, VERSION, WORKFLOW, order,
+        pattern, read_text,
+    },
     manifest::Result,
-    receipt::{self, Outcome, PublicState, Run},
-    release_time,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -16,11 +17,6 @@ use std::{
     path::Path,
     sync::LazyLock,
 };
-
-const MAX_FORMULA_BYTES: u64 = 256 * 1024;
-/// The publish steps in the order they run. From `merge` on the tap may have
-/// changed.
-const STEPS: [&str; 6] = ["change", "token", "open", "wait", "merge", "verify"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,38 +38,13 @@ pub struct Project {
     pub name: String,
     pub source_repo: String,
     pub release_workflow: String,
+    pub built_from: Source,
     pub tag_prefix: String,
     pub formula: String,
     pub archives: usize,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct Release {
-    #[serde(rename = "tagName")]
-    pub tag_name: String,
-    #[serde(rename = "isDraft")]
-    pub is_draft: bool,
-    #[serde(rename = "isPrerelease")]
-    pub is_prerelease: bool,
-    pub assets: Vec<Asset>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Asset {
-    pub name: String,
-    pub digest: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Action {
-    Create,
-    Update,
-    Unchanged,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Serialize)]
 pub struct Verdict {
     pub project: String,
     pub tag: String,
@@ -84,50 +55,7 @@ pub struct Verdict {
     pub action: Action,
 }
 
-pub struct Request<'a> {
-    pub project: &'a str,
-    pub tag: &'a str,
-    pub check: &'a str,
-    pub publish: &'a str,
-    pub failed_step: Option<&'a str>,
-    pub verdict: Option<Verdict>,
-    pub pull_request: Option<u64>,
-    pub run: Run,
-    pub finished_epoch: u64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Receipt {
-    pub schema_version: u32,
-    pub channel: &'static str,
-    /// The tap. The field shares its name with the receipts of the archives.
-    pub domain: String,
-    pub project: String,
-    pub source_repo: String,
-    pub tag: String,
-    pub result: Outcome,
-    pub failed_step: Option<String>,
-    pub public_state: PublicState,
-    pub verdict: Option<Verdict>,
-    pub pull_request: Option<u64>,
-    pub run: Run,
-    pub finished_at: String,
-}
-
-pub(crate) fn pattern(text: &str) -> Regex {
-    Regex::new(text).expect("static regular expression")
-}
-
-pub(crate) static NAME: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[a-z0-9][a-z0-9-]{1,63}$"));
-pub(crate) static REPOSITORY: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$"));
-pub(crate) static WORKFLOW: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^\.github/workflows/[A-Za-z0-9_-]+\.ya?ml$"));
 static BRANCH: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[a-z0-9][a-z0-9-]*$"));
-pub(crate) static PREFIX: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^(?:[a-z0-9][a-z0-9-]*-)?v?$"));
-pub(crate) static VERSION: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$"));
 // A statement, so that a URL inside a test block's strings does not count.
 static URL_STATEMENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*url\b"));
 static URL: LazyLock<Regex> = LazyLock::new(|| pattern(r##"^\s*url "([^"#]+)"$"##));
@@ -180,22 +108,17 @@ impl Channel {
             .find(|project| project.name == name)
             .ok_or_else(|| format!("AR200 project {name:?} is not declared"))
     }
-}
 
-impl Release {
-    /// File name to SHA-256, as GitHub measured it, of a published stable release.
-    pub(crate) fn digests(&self, tag: &str) -> Result<BTreeMap<&str, &str>> {
-        if self.tag_name != tag || self.is_draft || self.is_prerelease {
-            return Err(format!("AR201 {tag} is not a published stable release"));
+    pub fn target<'a>(&self, project: &'a Project) -> Target<'a> {
+        Target {
+            channel: "homebrew",
+            domain: self.tap.repository.clone(),
+            source_repo: &project.source_repo,
+            steps: Steps {
+                preparing: &["change", "token", "open", "wait"],
+                writing: &["merge", "verify"],
+            },
         }
-        Ok(self
-            .assets
-            .iter()
-            .filter_map(|asset| {
-                let digest = asset.digest.as_deref()?.strip_prefix("sha256:")?;
-                Some((asset.name.as_str(), digest))
-            })
-            .collect())
     }
 }
 
@@ -334,76 +257,6 @@ pub fn check(
     })
 }
 
-/// One receipt per publication run, for failures as well.
-pub fn compose(channel: &Channel, request: Request<'_>) -> Result<Receipt> {
-    let project = channel.project(request.project)?;
-    project.version(request.tag)?;
-    if let Some(verdict) = &request.verdict
-        && (verdict.project != request.project || verdict.tag != request.tag)
-    {
-        return Err("AR204 the verdict belongs to another request".into());
-    }
-    let (result, failed_step, public_state) = judge(&request)?;
-    receipt::validate_run(&request.run)?;
-    Ok(Receipt {
-        schema_version: receipt::SCHEMA_VERSION,
-        channel: "homebrew",
-        domain: channel.tap.repository.clone(),
-        project: project.name.clone(),
-        source_repo: project.source_repo.clone(),
-        tag: request.tag.to_string(),
-        result,
-        failed_step,
-        public_state,
-        verdict: request.verdict,
-        pull_request: request.pull_request,
-        run: request.run,
-        finished_at: release_time::rfc3339(request.finished_epoch)?,
-    })
-}
-
-fn judge(request: &Request<'_>) -> Result<(Outcome, Option<String>, PublicState)> {
-    let check = receipt::outcome(request.check)?;
-    if check != Some(Outcome::Success) {
-        return Ok((
-            check.unwrap_or(Outcome::Failure),
-            Some("check".into()),
-            PublicState::Unchanged,
-        ));
-    }
-    let verdict = request
-        .verdict
-        .as_ref()
-        .ok_or("AR204 a successful check must carry its verdict")?;
-    match receipt::outcome(request.publish)? {
-        Some(Outcome::Success) if verdict.action != Action::Unchanged => {
-            Ok((Outcome::Success, None, PublicState::Verified))
-        }
-        // The check itself read the tap and found the same bytes.
-        None if verdict.action == Action::Unchanged => {
-            Ok((Outcome::Success, None, PublicState::Verified))
-        }
-        Some(Outcome::Success) | None => {
-            Err("AR204 the publish result contradicts the verdict".into())
-        }
-        Some(result) => {
-            let step = request.failed_step.filter(|step| STEPS.contains(step));
-            let state = match step {
-                Some("change" | "token" | "open" | "wait") => PublicState::Unchanged,
-                _ => PublicState::Unverified,
-            };
-            Ok((result, step.map(str::to_string), state))
-        }
-    }
-}
-
-pub(crate) fn order(version: &str) -> Vec<u32> {
-    version
-        .split('.')
-        .map(|part| part.parse().expect("validated version"))
-        .collect()
-}
-
 /// Homebrew derives the class from the file name: `ugos-cli` is `UgosCli`.
 fn class_name(formula: &str) -> String {
     formula
@@ -415,22 +268,13 @@ fn class_name(formula: &str) -> String {
         .collect()
 }
 
-pub(crate) fn read_text(path: &Path, code: &str) -> Result<String> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| format!("{code} cannot inspect {}: {error}", path.display()))?;
-    if !metadata.file_type().is_file() || metadata.len() > MAX_FORMULA_BYTES {
-        return Err(format!(
-            "{code} {} is not a regular file of acceptable size",
-            path.display()
-        ));
-    }
-    fs::read_to_string(path)
-        .map_err(|error| format!("{code} cannot read {}: {error}", path.display()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        channel::{Asset, Request, compose},
+        receipt::{Outcome, PublicState, Run},
+    };
     use tempfile::TempDir;
 
     fn project() -> Project {
@@ -438,6 +282,7 @@ mod tests {
             name: "demo-cli".into(),
             source_repo: "owner/demo-cli".into(),
             release_workflow: ".github/workflows/release.yml".into(),
+            built_from: Source::Tag,
             tag_prefix: "v".into(),
             formula: "demo-cli".into(),
             archives: 2,
@@ -583,7 +428,7 @@ mod tests {
         let text = formula("1.0.0", 'b');
         let judged = |check: &str, publish: &str, step: Option<&str>, tap: Option<&str>| {
             compose(
-                &channel,
+                channel.target(&channel.projects[0]),
                 Request {
                     project: "demo-cli",
                     tag: "v1.0.0",
@@ -591,7 +436,8 @@ mod tests {
                     publish,
                     failed_step: step,
                     verdict: (check == "success")
-                        .then(|| run("1.0.0", &text, &release("1.0.0", &text), tap).unwrap()),
+                        .then(|| run("1.0.0", &text, &release("1.0.0", &text), tap).unwrap())
+                        .map(|verdict| serde_json::to_value(verdict).unwrap()),
                     pull_request: None,
                     run: Run {
                         repository: "owner/hub".into(),

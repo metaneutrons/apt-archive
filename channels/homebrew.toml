@@ -9,9 +9,21 @@ branch = "main"
 [[projects]]
 name = "cnlman"
 source_repo = "metaneutrons/cnlman"
-# The attestation has to name exactly this workflow at exactly the release tag.
+# The attestation has to name exactly this workflow and the tagged commit.
 release_workflow = ".github/workflows/release.yml"
+# The ref the release workflow runs on: tag or main.
+built_from = "tag"
 tag_prefix = "v"
 formula = "cnlman"
 # Archives the formula installs from: macOS and Linux, Intel and ARM.
+archives = 4
+
+[[projects]]
+name = "ugos-cli"
+source_repo = "metaneutrons/ugos-cli"
+release_workflow = ".github/workflows/release.yml"
+# The release workflow runs on main and creates the tag itself.
+built_from = "main"
+tag_prefix = "v"
+formula = "ugos-cli"
 archives = 4

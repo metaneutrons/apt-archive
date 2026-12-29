@@ -2,8 +2,9 @@
 //! writes, and PKGBUILD, which is a shell script, is only ever read as text.
 
 use crate::{
-    homebrew::{
-        Action, NAME, PREFIX, REPOSITORY, Release, VERSION, WORKFLOW, order, pattern, read_text,
+    channel::{
+        Action, NAME, PREFIX, REPOSITORY, Release, Source, Steps, Target, VERSION, WORKFLOW, order,
+        pattern, read_text,
     },
     manifest::Result,
 };
@@ -34,15 +35,6 @@ pub struct Project {
     pub tag_prefix: String,
     pub package: String,
     pub archives: usize,
-}
-
-/// The ref the release workflow ran on. The commit has to be the tagged one
-/// either way.
-#[derive(Copy, Clone, Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Source {
-    Tag,
-    Main,
 }
 
 #[derive(Debug, Serialize)]
@@ -126,10 +118,15 @@ impl Project {
             })
     }
 
-    pub fn source_ref(&self, tag: &str) -> String {
-        match self.built_from {
-            Source::Tag => format!("refs/tags/{tag}"),
-            Source::Main => "refs/heads/main".into(),
+    pub fn target(&self) -> Target<'_> {
+        Target {
+            channel: "aur",
+            domain: "aur.archlinux.org".into(),
+            source_repo: &self.source_repo,
+            steps: Steps {
+                preparing: &["change"],
+                writing: &["push", "verify"],
+            },
         }
     }
 
@@ -337,7 +334,7 @@ pub fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::homebrew::Asset;
+    use crate::channel::Asset;
     use tempfile::TempDir;
 
     fn project() -> Project {

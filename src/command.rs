@@ -1,5 +1,5 @@
 use crate::{
-    archive, aur, handoff, homebrew,
+    archive, aur, channel, handoff, homebrew,
     manifest::{Manifest, Result},
     receipt, release_time, snapshot,
 };
@@ -197,7 +197,8 @@ enum Commands {
         #[arg(long)]
         tap_formula: PathBuf,
     },
-    HomebrewReceipt(HomebrewReceiptArgs),
+    HomebrewReceipt(ReleaseReceiptArgs),
+    AurReceipt(ReleaseReceiptArgs),
     /// Validates a project and tag, and prints what check-aur.sh needs.
     AurProject {
         #[arg(long)]
@@ -226,7 +227,7 @@ enum Commands {
 }
 
 #[derive(Args)]
-struct HomebrewReceiptArgs {
+struct ReleaseReceiptArgs {
     #[arg(long)]
     channel: PathBuf,
     #[arg(long)]
@@ -239,7 +240,7 @@ struct HomebrewReceiptArgs {
     publish_result: String,
     #[arg(long)]
     failed_step: Option<String>,
-    /// JSON from `homebrew-check`; empty when the check failed.
+    /// JSON from the channel's check; empty when the check failed.
     #[arg(long)]
     verdict: Option<String>,
     #[arg(long)]
@@ -561,7 +562,7 @@ pub fn run() -> Result<()> {
                 "{}\t{}\t{}\t{}",
                 project.source_repo,
                 project.release_workflow,
-                project.source_ref(&tag),
+                project.built_from.git_ref(&tag),
                 project.package
             );
         }
@@ -574,7 +575,7 @@ pub fn run() -> Result<()> {
             aur,
         } => {
             let channel = aur::Channel::load(&channel)?;
-            let release: homebrew::Release = read_stdin_json()?;
+            let release: channel::Release = read_stdin_json()?;
             let verdict = aur::check(
                 channel.project(&project)?,
                 &tag,
@@ -594,7 +595,18 @@ pub fn run() -> Result<()> {
                     .map_err(|error| format!("AR233 cannot encode the verdict: {error}"))?
             );
         }
-        Commands::HomebrewReceipt(args) => write_homebrew_receipt(&args)?,
+        Commands::HomebrewReceipt(args) => {
+            let channel = homebrew::Channel::load(&args.channel)?;
+            let project = channel.project(&args.project)?;
+            project.version(&args.tag)?;
+            write_release_receipt(&args, channel.target(project))?;
+        }
+        Commands::AurReceipt(args) => {
+            let channel = aur::Channel::load(&args.channel)?;
+            let project = channel.project(&args.project)?;
+            project.version(&args.tag)?;
+            write_release_receipt(&args, project.target())?;
+        }
         Commands::HomebrewProject {
             channel,
             project,
@@ -604,9 +616,10 @@ pub fn run() -> Result<()> {
             let project = channel.project(&project)?;
             project.version(&tag)?;
             println!(
-                "{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}",
                 project.source_repo,
                 project.release_workflow,
+                project.built_from.git_ref(&tag),
                 project.formula,
                 channel.tap.repository,
                 channel.tap.branch
@@ -620,7 +633,7 @@ pub fn run() -> Result<()> {
             tap_formula,
         } => {
             let channel = homebrew::Channel::load(&channel)?;
-            let release: homebrew::Release = read_stdin_json()?;
+            let release: channel::Release = read_stdin_json()?;
             let project = channel.project(&project)?;
             let verdict = homebrew::check(project, &tag, &release, &formula, &tap_formula)?;
             println!(
@@ -638,8 +651,7 @@ fn present(value: Option<&String>) -> Option<&str> {
     value.map(String::as_str).filter(|value| !value.is_empty())
 }
 
-fn write_homebrew_receipt(args: &HomebrewReceiptArgs) -> Result<()> {
-    let channel = homebrew::Channel::load(&args.channel)?;
+fn write_release_receipt(args: &ReleaseReceiptArgs, target: channel::Target<'_>) -> Result<()> {
     let verdict = present(args.verdict.as_ref())
         .map(serde_json::from_str)
         .transpose()
@@ -648,9 +660,9 @@ fn write_homebrew_receipt(args: &HomebrewReceiptArgs) -> Result<()> {
         .map(str::parse)
         .transpose()
         .map_err(|error| format!("AR204 malformed pull request number: {error}"))?;
-    let receipt = homebrew::compose(
-        &channel,
-        homebrew::Request {
+    let receipt = channel::compose(
+        target,
+        channel::Request {
             project: &args.project,
             tag: &args.tag,
             check: &args.check_result,
