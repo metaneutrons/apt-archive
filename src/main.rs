@@ -1,4 +1,5 @@
 mod archive;
+mod aur;
 mod command;
 mod deb;
 mod handoff;

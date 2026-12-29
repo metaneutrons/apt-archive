@@ -1,0 +1,15 @@
+# Projects whose AUR package this repository accepts. PKGBUILD and .SRCINFO are
+# built, signed and attested by the project itself; here they are data that
+# gets checked, never code that gets run.
+
+[[projects]]
+name = "ugos-cli"
+source_repo = "metaneutrons/ugos-cli"
+# The attestation has to name exactly this workflow and the tagged commit.
+release_workflow = ".github/workflows/release.yml"
+# The release workflow runs on main and creates the tag itself.
+built_from = "main"
+tag_prefix = "v"
+package = "ugos-cli-bin"
+# Archives the package installs from: x86_64 and aarch64.
+archives = 2

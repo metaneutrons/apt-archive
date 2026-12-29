@@ -1,5 +1,5 @@
 use crate::{
-    archive, handoff, homebrew,
+    archive, aur, handoff, homebrew,
     manifest::{Manifest, Result},
     receipt, release_time, snapshot,
 };
@@ -198,6 +198,31 @@ enum Commands {
         tap_formula: PathBuf,
     },
     HomebrewReceipt(HomebrewReceiptArgs),
+    /// Validates a project and tag, and prints what check-aur.sh needs.
+    AurProject {
+        #[arg(long)]
+        channel: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        tag: String,
+    },
+    /// Compares a released package with its release (stdin) and the AUR.
+    AurCheck {
+        #[arg(long)]
+        channel: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        tag: String,
+        #[arg(long)]
+        pkgbuild: PathBuf,
+        #[arg(long)]
+        srcinfo: PathBuf,
+        /// Clone of the package's AUR repository.
+        #[arg(long)]
+        aur: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -524,6 +549,51 @@ pub fn run() -> Result<()> {
             );
         }
         Commands::Receipt(args) => write_receipt(&args)?,
+        Commands::AurProject {
+            channel,
+            project,
+            tag,
+        } => {
+            let channel = aur::Channel::load(&channel)?;
+            let project = channel.project(&project)?;
+            project.version(&tag)?;
+            println!(
+                "{}\t{}\t{}\t{}",
+                project.source_repo,
+                project.release_workflow,
+                project.source_ref(&tag),
+                project.package
+            );
+        }
+        Commands::AurCheck {
+            channel,
+            project,
+            tag,
+            pkgbuild,
+            srcinfo,
+            aur,
+        } => {
+            let channel = aur::Channel::load(&channel)?;
+            let release: homebrew::Release = read_stdin_json()?;
+            let verdict = aur::check(
+                channel.project(&project)?,
+                &tag,
+                &release,
+                &aur::Files {
+                    pkgbuild: &pkgbuild,
+                    srcinfo: &srcinfo,
+                },
+                &aur::Files {
+                    pkgbuild: &aur.join("PKGBUILD"),
+                    srcinfo: &aur.join(".SRCINFO"),
+                },
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string(&verdict)
+                    .map_err(|error| format!("AR233 cannot encode the verdict: {error}"))?
+            );
+        }
         Commands::HomebrewReceipt(args) => write_homebrew_receipt(&args)?,
         Commands::HomebrewProject {
             channel,

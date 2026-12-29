@@ -131,6 +131,20 @@ included. `public_state` says what the tap shows: `verified`, `unchanged` or, if
 the run ended during or after the merge, `unverified`. A failed run is repeated
 with the same command; if the tap already carries the formula, nothing changes.
 
+## AUR dry run
+
+`check-aur.sh` and the workflow `aur.yml` do the same for the AUR:
+
+```bash
+scripts/check-aur.sh --project ugos-cli --tag v0.29.0 --output-dir /new/check
+```
+
+Projects are declared in `channels/aur.toml`. PKGBUILD and .SRCINFO must be
+attested release assets, agree with each other and install only archives of the
+same release with the released SHA-256. An install script, an epoch, a foreign
+address, an older version and changed files under the same version are refused.
+PKGBUILD is never executed.
+
 ## Local acceptance
 
 ```bash

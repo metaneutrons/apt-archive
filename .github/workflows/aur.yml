@@ -1,0 +1,50 @@
+name: AUR dry run
+
+# Shows what a release would change in the AUR. This workflow holds no
+# AUR key and cannot write to it.
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Project name from channels/aur.toml
+        required: true
+        type: string
+      tag:
+        description: Published release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the package against release and AUR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the pinned Rust archive tool
+        run: cargo build --release --locked
+
+      - name: Compare, without writing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT: ${{ inputs.project }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/aur"
+          scripts/check-aur.sh --project "$PROJECT" --tag "$TAG" --output-dir "$out"
+          # The backticks are Markdown.
+          # shellcheck disable=SC2016
+          {
+            printf '### AUR dry run\n\n```json\n'
+            jq . "$out/verdict.json"
+            printf '```\n\n```diff\n'
+            cat "$out/aur.diff"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"

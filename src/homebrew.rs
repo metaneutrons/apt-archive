@@ -114,18 +114,19 @@ pub struct Receipt {
     pub finished_at: String,
 }
 
-fn pattern(text: &str) -> Regex {
+pub(crate) fn pattern(text: &str) -> Regex {
     Regex::new(text).expect("static regular expression")
 }
 
-static NAME: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[a-z0-9][a-z0-9-]{1,63}$"));
-static REPOSITORY: LazyLock<Regex> =
+pub(crate) static NAME: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[a-z0-9][a-z0-9-]{1,63}$"));
+pub(crate) static REPOSITORY: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$"));
-static WORKFLOW: LazyLock<Regex> =
+pub(crate) static WORKFLOW: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^\.github/workflows/[A-Za-z0-9_-]+\.ya?ml$"));
 static BRANCH: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[a-z0-9][a-z0-9-]*$"));
-static PREFIX: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:[a-z0-9][a-z0-9-]*-)?v?$"));
-static VERSION: LazyLock<Regex> =
+pub(crate) static PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^(?:[a-z0-9][a-z0-9-]*-)?v?$"));
+pub(crate) static VERSION: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$"));
 // A statement, so that a URL inside a test block's strings does not count.
 static URL_STATEMENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*url\b"));
@@ -178,6 +179,23 @@ impl Channel {
             .iter()
             .find(|project| project.name == name)
             .ok_or_else(|| format!("AR200 project {name:?} is not declared"))
+    }
+}
+
+impl Release {
+    /// File name to SHA-256, as GitHub measured it, of a published stable release.
+    pub(crate) fn digests(&self, tag: &str) -> Result<BTreeMap<&str, &str>> {
+        if self.tag_name != tag || self.is_draft || self.is_prerelease {
+            return Err(format!("AR201 {tag} is not a published stable release"));
+        }
+        Ok(self
+            .assets
+            .iter()
+            .filter_map(|asset| {
+                let digest = asset.digest.as_deref()?.strip_prefix("sha256:")?;
+                Some((asset.name.as_str(), digest))
+            })
+            .collect())
     }
 }
 
@@ -249,17 +267,7 @@ pub fn check(
     tap_formula: &Path,
 ) -> Result<Verdict> {
     let version = project.version(tag)?;
-    if release.tag_name != tag || release.is_draft || release.is_prerelease {
-        return Err(format!("AR201 {tag} is not a published stable release"));
-    }
-    let digests = release
-        .assets
-        .iter()
-        .filter_map(|asset| {
-            let digest = asset.digest.as_deref()?.strip_prefix("sha256:")?;
-            Some((asset.name.as_str(), digest))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let digests = release.digests(tag)?;
 
     let text = read_text(formula, "AR202")?;
     let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
@@ -389,7 +397,7 @@ fn judge(request: &Request<'_>) -> Result<(Outcome, Option<String>, PublicState)
     }
 }
 
-fn order(version: &str) -> Vec<u32> {
+pub(crate) fn order(version: &str) -> Vec<u32> {
     version
         .split('.')
         .map(|part| part.parse().expect("validated version"))
@@ -407,7 +415,7 @@ fn class_name(formula: &str) -> String {
         .collect()
 }
 
-fn read_text(path: &Path, code: &str) -> Result<String> {
+pub(crate) fn read_text(path: &Path, code: &str) -> Result<String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("{code} cannot inspect {}: {error}", path.display()))?;
     if !metadata.file_type().is_file() || metadata.len() > MAX_FORMULA_BYTES {
