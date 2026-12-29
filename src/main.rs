@@ -10,6 +10,7 @@ mod process;
 mod receipt;
 mod release_time;
 mod snapshot;
+mod sparkle;
 
 #[cfg(test)]
 mod tests;

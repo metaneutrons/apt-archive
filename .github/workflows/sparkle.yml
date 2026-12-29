@@ -1,0 +1,50 @@
+name: Sparkle dry run
+
+# Shows what a release would change in its update feed. This workflow holds no
+# credential for the update site and cannot write to it.
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Project name from channels/sparkle.toml
+        required: true
+        type: string
+      tag:
+        description: Published release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the app against release and feed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the pinned Rust archive tool
+        run: cargo build --release --locked
+
+      - name: Compare, without writing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT: ${{ inputs.project }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/sparkle"
+          scripts/check-sparkle.sh --project "$PROJECT" --tag "$TAG" --output-dir "$out"
+          # The backticks are Markdown.
+          # shellcheck disable=SC2016
+          {
+            printf '### Sparkle dry run\n\n```json\n'
+            jq . "$out/verdict.json"
+            printf '```\n\n```diff\n'
+            cat "$out/feed.diff"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,7 +1,7 @@
 use crate::{
     archive, aur, channel, handoff, homebrew,
     manifest::{Manifest, Result},
-    receipt, release_time, snapshot,
+    receipt, release_time, snapshot, sparkle,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use regex::Regex;
@@ -199,6 +199,7 @@ enum Commands {
     },
     HomebrewReceipt(ReleaseReceiptArgs),
     AurReceipt(ReleaseReceiptArgs),
+    SparkleReceipt(ReleaseReceiptArgs),
     /// Validates a project and tag, and prints what check-aur.sh needs.
     AurProject {
         #[arg(long)]
@@ -226,6 +227,37 @@ enum Commands {
         /// Clone of the package's AUR repository.
         #[arg(long)]
         aur: PathBuf,
+    },
+    /// Validates a project and tag, and prints what check-sparkle.sh needs.
+    SparkleProject {
+        #[arg(long)]
+        channel: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        tag: String,
+    },
+    /// Compares a released app with its release (stdin) and the public feed.
+    SparkleCheck {
+        #[arg(long)]
+        channel: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        tag: String,
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        signature: PathBuf,
+        /// Info.plist taken out of the archive.
+        #[arg(long)]
+        info: PathBuf,
+        /// The public feed; the file is missing if there is none yet.
+        #[arg(long)]
+        current_feed: PathBuf,
+        /// Receives the feed that announces this version.
+        #[arg(long)]
+        feed: PathBuf,
     },
 }
 
@@ -616,6 +648,64 @@ pub fn run() -> Result<()> {
             let project = channel.project(&args.project)?;
             project.version(&args.tag)?;
             write_release_receipt(&args, project.target())?;
+        }
+        Commands::SparkleReceipt(args) => {
+            let channel = sparkle::Channel::load(&args.channel)?;
+            let project = channel.project(&args.project)?;
+            project.version(&args.tag)?;
+            write_release_receipt(&args, channel.target(project))?;
+        }
+        Commands::SparkleProject {
+            channel,
+            project,
+            tag,
+        } => {
+            let channel = sparkle::Channel::load(&channel)?;
+            let project = channel.project(&project)?;
+            project.version(&tag)?;
+            println!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                project.source_repo,
+                project.release_workflow,
+                project.built_from.git_ref(&tag),
+                project.archive_name(&tag),
+                project.app,
+                channel.site.base_url,
+                channel.site.bucket,
+                channel.site.account_id
+            );
+        }
+        Commands::SparkleCheck {
+            channel,
+            project,
+            tag,
+            archive,
+            signature,
+            info,
+            current_feed,
+            feed,
+        } => {
+            let channel = sparkle::Channel::load(&channel)?;
+            let release: channel::Release = read_stdin_json()?;
+            let (verdict, rendered) = sparkle::check(
+                &channel,
+                channel.project(&project)?,
+                &tag,
+                &release,
+                &sparkle::Files {
+                    archive: &archive,
+                    signature: &signature,
+                    info: &info,
+                    current_feed: &current_feed,
+                },
+            )?;
+            std::fs::write(&feed, rendered)
+                .map_err(|error| format!("AR263 cannot write {}: {error}", feed.display()))?;
+            println!(
+                "{}",
+                serde_json::to_string(&verdict)
+                    .map_err(|error| format!("AR263 cannot encode the verdict: {error}"))?
+            );
         }
         Commands::HomebrewProject {
             channel,

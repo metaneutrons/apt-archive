@@ -1,0 +1,23 @@
+# Projects whose macOS updates this repository serves. The project signs the app
+# archive with its own Sparkle key and releases the signature next to it; only
+# the public key is known here. An update that the installed apps would not
+# accept is therefore refused, and nothing here could sign one.
+
+[site]
+base_url = "https://updates.metaneutrons.cc"
+bucket = "metaneutrons-updates"
+account_id = "75c542b89c574c484445811558435ba7"
+
+[[projects]]
+name = "devknx"
+source_repo = "metaneutrons/devknx"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+# {tag} stands for the release tag. The signature is the asset <archive>.edsig.
+archive = "devknx-{tag}-aarch64-apple-darwin.app.zip"
+app = "devknx.app"
+bundle_id = "cc.metaneutrons.devknx"
+public_key = "+MmdAm0kxYH9kJQdOMHIOpzexBiZuqXHMWO6rts7qAs="
+# Leave out for a universal app.
+hardware = "arm64"
