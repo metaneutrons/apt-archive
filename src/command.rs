@@ -220,6 +220,9 @@ enum Commands {
         pkgbuild: PathBuf,
         #[arg(long)]
         srcinfo: PathBuf,
+        /// The source archive GitHub serves for the tag, if the project uses it.
+        #[arg(long)]
+        source_archive: Option<PathBuf>,
         /// Clone of the package's AUR repository.
         #[arg(long)]
         aur: PathBuf,
@@ -559,10 +562,15 @@ pub fn run() -> Result<()> {
             let project = channel.project(&project)?;
             project.version(&tag)?;
             println!(
-                "{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}",
                 project.source_repo,
                 project.release_workflow,
                 project.built_from.git_ref(&tag),
+                if project.source_archive {
+                    aur::Project::source_archive_path(&tag)
+                } else {
+                    "-".into()
+                },
                 project.package
             );
         }
@@ -572,6 +580,7 @@ pub fn run() -> Result<()> {
             tag,
             pkgbuild,
             srcinfo,
+            source_archive,
             aur,
         } => {
             let channel = aur::Channel::load(&channel)?;
@@ -580,6 +589,7 @@ pub fn run() -> Result<()> {
                 channel.project(&project)?,
                 &tag,
                 &release,
+                source_archive.as_deref(),
                 &aur::Files {
                     pkgbuild: &pkgbuild,
                     srcinfo: &srcinfo,

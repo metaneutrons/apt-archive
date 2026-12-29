@@ -23,3 +23,14 @@ tag_prefix = "v"
 package = "kreanx"
 # The package compiles the released source, one archive for both architectures.
 archives = 1
+
+[[projects]]
+name = "bups"
+source_repo = "metaneutrons/bups"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+package = "bups"
+# Built from the source archive GitHub makes from the tag.
+source_archive = true
+archives = 1

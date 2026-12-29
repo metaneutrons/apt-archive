@@ -36,3 +36,12 @@ built_from = "tag"
 tag_prefix = "v"
 formula = "kreanx"
 archives = 4
+
+[[projects]]
+name = "bups"
+source_repo = "metaneutrons/bups"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+formula = "bups"
+archives = 4
