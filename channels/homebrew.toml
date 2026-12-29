@@ -27,3 +27,12 @@ built_from = "main"
 tag_prefix = "v"
 formula = "ugos-cli"
 archives = 4
+
+[[projects]]
+name = "kreanx"
+source_repo = "metaneutrons/kreanx"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+formula = "kreanx"
+archives = 4

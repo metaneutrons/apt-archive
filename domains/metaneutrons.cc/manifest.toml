@@ -141,6 +141,14 @@ source_repo = "metaneutrons/ami-rust"
 packages = ["ami-rust"]
 keep_versions = 5
 
+[[projects]]
+# kreanx is pending until its first stable release. The release workflow attaches
+# kreanx_<version>-1_<arch>.deb for amd64 and arm64, each one attested.
+name = "kreanx"
+source_repo = "metaneutrons/kreanx"
+packages = ["kreanx"]
+keep_versions = 5
+
 # One-shot reset before metaneutrons/ami-rust is rebuilt as a new repository
 # with a fresh 0.1.0 release line. The digest covers the exact nine signed
 # package identities, pool paths, sizes and SHA-256 hashes published on
