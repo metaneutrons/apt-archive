@@ -86,6 +86,10 @@ pub struct GithubRelease {
     pub assets: Vec<GithubAsset>,
 }
 
+/// This repository was called `apt-archive` until it became the release hub.
+/// Handoffs are signed and stay as published, so both names remain valid.
+const HUB_NAMES: [&str; 2] = ["metaneutrons/release-hub", "metaneutrons/apt-archive"];
+
 pub type SelectedPackage = (String, String, String, String, String);
 
 pub fn select(
@@ -114,7 +118,7 @@ pub fn select(
         || handoff.version != version
         || handoff.release_tag != format!("v{version}")
         || release.tag_name != handoff.release_tag
-        || handoff.apt.repository != "metaneutrons/apt-archive"
+        || !HUB_NAMES.contains(&handoff.apt.repository.as_str())
         || handoff.apt.rebuild_sdk
         || handoff.homebrew.rebuild_sdk
         || handoff.qualification.run_id == 0

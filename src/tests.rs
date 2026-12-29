@@ -129,6 +129,17 @@ fn signed_handoff_selects_exact_public_packages() {
     let selected =
         handoff::select(&manifest, "ami-rust", &handoff_path, "0.3.0", &release).unwrap();
     assert_eq!(selected.len(), 2);
+
+    // Signed before or after the rename: both hub names hold, a third does not.
+    let published = fs::read_to_string(&handoff_path).unwrap();
+    for (name, accepted) in [("release-hub", true), ("elsewhere", false)] {
+        let renamed =
+            published.replace("metaneutrons/apt-archive", &format!("metaneutrons/{name}"));
+        assert_ne!(renamed, published);
+        fs::write(&handoff_path, renamed).unwrap();
+        let result = handoff::select(&manifest, "ami-rust", &handoff_path, "0.3.0", &release);
+        assert_eq!(result.is_ok(), accepted);
+    }
 }
 
 #[test]

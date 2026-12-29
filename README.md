@@ -1,4 +1,6 @@
-# apt-archive
+# release-hub
+
+Formerly `apt-archive`. Today it distributes APT packages; other channels follow.
 
 Builds and signs the APT archives behind `deb.metaneutrons.cc` and
 `deb.snapdog.cc`. One repository for every archive domain, one directory per
