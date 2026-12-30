@@ -86,9 +86,9 @@ diff -u --label public --label released "$current" "$output/appcast.xml" > "$out
 if [[ "$(jq -r .action "$output/verdict.json")" != unchanged ]]; then
   mkdir "$output/change"
   cp "$output/archive.zip" "$output/appcast.xml" "$output/change/"
-  jq -n --arg base "$base" --arg base_url "$base_url" --arg bucket "$bucket" \
+  jq -n --arg source_repo "$source_repo" --arg base "$base" --arg base_url "$base_url" --arg bucket "$bucket" \
     --arg account_id "$account_id" --slurpfile verdict "$output/verdict.json" \
-    '{$base, $base_url, $bucket, $account_id}
+    '{$source_repo, $base, $base_url, $bucket, $account_id}
      + ($verdict[0] | {project, tag, version, archive, sha256, feed_sha256})' \
     > "$output/change/plan.json"
 fi
