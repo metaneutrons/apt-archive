@@ -169,6 +169,40 @@ to one package. The host keys are pinned in `channels/aur.known_hosts`.
 Receipts are kept under `receipts/aur/<package>/`; from the push on, a failed
 run counts as `unverified`. A failed run is repeated with the same command.
 
+## Sparkle dry run
+
+`check-sparkle.sh` and the workflow `sparkle.yml` do the same for the update
+feeds of macOS apps:
+
+```bash
+scripts/check-sparkle.sh --project devknx --tag v0.6.0 --output-dir /new/check
+```
+
+Projects are declared in `channels/sparkle.toml`. The project signs its app
+archive with its own Sparkle key and releases the signature, one line of base64
+as `sign_update -p` prints it, as `<archive>.edsig`. Only the public key is known
+here, so a break-in here cannot produce an update the installed apps accept.
+
+The archive must be an attested release asset with a valid signature. The app
+inside must carry the declared bundle identifier and public key, the version of
+the tag and the address of this feed. An older version, a build number that does
+not rise and other content under the same version are refused. The feed always
+announces exactly one version, the latest.
+
+## Sparkle publication
+
+```bash
+gh workflow run publish-sparkle.yml -R metaneutrons/release-hub \
+  -f project=devknx -f tag=v0.6.0
+```
+
+`publish-sparkle.sh` uploads the archive under a name that is never overwritten,
+reads it back from the public address and only then replaces the feed, provided
+the feed is still the one the check saw. Older archives stay. The bucket key
+exists only in the environment `release-sparkle`. Receipts are kept under
+`receipts/sparkle/<project>/`; from the upload on, a failed run counts as
+`unverified`. A failed run is repeated with the same command.
+
 ## Local acceptance
 
 ```bash
