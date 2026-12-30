@@ -2,6 +2,7 @@ mod archive;
 mod aur;
 mod channel;
 mod command;
+mod crates_io;
 mod deb;
 mod handoff;
 mod homebrew;

@@ -1,0 +1,44 @@
+# Crates that projects publish on crates.io themselves, with trusted publishing.
+# The hub only checks and records them.
+
+[[projects]]
+name = "png2lvgl"
+source_repo = "metaneutrons/png2lvgl"
+tag_prefix = "v"
+crates = ["png2lvgl"]
+
+[[projects]]
+name = "pfs3"
+source_repo = "metaneutrons/pfs3"
+tag_prefix = "v"
+crates = ["libpfs3"]
+
+[[projects]]
+name = "ugos-cli"
+source_repo = "metaneutrons/ugos-cli"
+tag_prefix = "v"
+crates = ["ugos-client"]
+
+[[projects]]
+name = "knx-rs"
+source_repo = "metaneutrons/knx-rs"
+tag_prefix = "v"
+crates = ["knx-rs-core", "knx-rs-device", "knx-rs-ip", "knx-rs-prod", "knx-rs-tp"]
+
+[[projects]]
+name = "shairplay-rust"
+source_repo = "metaneutrons/shairplay-rust"
+tag_prefix = "v"
+crates = ["shairplay"]
+
+[[projects]]
+name = "snapcast-rs"
+source_repo = "metaneutrons/snapcast-rs"
+tag_prefix = "v"
+crates = ["snapcast-proto", "snapcast-client", "snapcast-server"]
+
+[[projects]]
+name = "agent-skill-installer"
+source_repo = "metaneutrons/agent-skill-installer"
+tag_prefix = "v"
+crates = ["agent-skill-installer"]

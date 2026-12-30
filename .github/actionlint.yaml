@@ -1,5 +1,5 @@
 # GitHub Actions added concurrency.queue after actionlint 1.7.12. Keep this
-# exception narrow: only the documented key in the publish workflows is ignored;
+# exception narrow: only the documented key in the listed workflows is ignored;
 # every other workflow diagnostic remains active.
 paths:
   .github/workflows/publish.yml:
@@ -12,5 +12,8 @@ paths:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
   .github/workflows/publish-sparkle.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/check-crates.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'

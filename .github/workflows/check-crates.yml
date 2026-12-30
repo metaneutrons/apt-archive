@@ -1,0 +1,114 @@
+name: Check crates.io
+
+# Checks and records what crates.io serves for one published release. A project
+# publishes its crates itself and starts this after its release is public. The
+# hub holds no crates.io token and changes nothing there.
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Project name from channels/crates.toml
+        required: true
+        type: string
+      tag:
+        description: Published release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-crates
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  # Reads foreign files, so this job holds no credential.
+  check:
+    name: Compare crates.io with the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      project: ${{ steps.request.outputs.project }}
+      tag: ${{ steps.request.outputs.tag }}
+      verdict: ${{ steps.compare.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the pinned Rust archive tool
+        run: cargo build --release --locked
+
+      - name: Validate the request
+        id: request
+        env:
+          PROJECT: ${{ inputs.project }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          target/release/apt-archive-tool crates-project \
+            --channel channels/crates.toml --project "$PROJECT" --tag "$TAG"
+          printf 'project=%s\ntag=%s\n' "$PROJECT" "$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Compare
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJECT: ${{ steps.request.outputs.project }}
+          TAG: ${{ steps.request.outputs.tag }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/crates"
+          scripts/check-crates.sh --project "$PROJECT" --tag "$TAG" --output-dir "$out"
+          printf 'verdict=%s\n' "$(jq -c . "$out/verdict.json")" >> "$GITHUB_OUTPUT"
+
+  # Runs after a failure too.
+  receipt:
+    name: Record the run in the ledger
+    needs: check
+    if: ${{ always() && needs.check.outputs.project != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-ledger
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the pinned Rust archive tool
+        run: cargo build --release --locked
+
+      - name: Compose the receipt
+        env:
+          PROJECT: ${{ needs.check.outputs.project }}
+          TAG: ${{ needs.check.outputs.tag }}
+          VERDICT: ${{ needs.check.outputs.verdict }}
+          CHECK_RESULT: ${{ needs.check.result }}
+        run: |
+          set -euo pipefail
+          target/release/apt-archive-tool crates-receipt \
+            --channel channels/crates.toml --project "$PROJECT" --tag "$TAG" \
+            --check-result "$CHECK_RESULT" --publish-result skipped \
+            --verdict "$VERDICT" \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" \
+            --actor "$GITHUB_TRIGGERING_ACTOR" --commit "$GITHUB_SHA" \
+            --finished-epoch "$(date -u +%s)" > "$RUNNER_TEMP/receipt.json"
+          cat "$RUNNER_TEMP/receipt.json"
+
+      - name: Append it to the ledger
+        env:
+          LEDGER_DEPLOY_KEY: ${{ secrets.LEDGER_DEPLOY_KEY }}
+          PROJECT: ${{ needs.check.outputs.project }}
+        run: |
+          set -euo pipefail
+          [[ -n "$LEDGER_DEPLOY_KEY" ]] || { echo '::error::LEDGER_DEPLOY_KEY is not set'; exit 1; }
+          key="$RUNNER_TEMP/ledger.key"
+          trap 'rm -f -- "$key"' EXIT
+          umask 077
+          printf '%s\n' "$LEDGER_DEPLOY_KEY" > "$key"
+          ./scripts/append-receipt.sh --receipt "$RUNNER_TEMP/receipt.json" \
+            --remote git@github.com:metaneutrons/release-ledger.git --key-file "$key" \
+            --path "receipts/crates/$PROJECT/$(date -u +%Y)/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"

@@ -1,11 +1,11 @@
 name: Request a publication
 description: >-
   Asks release-hub to publish one channel of a finished stable release and waits
-  for the result. The hub reads the public result back before its run succeeds.
+  for the result. For crates it only checks what the project published. The hub reads the public result back before its run succeeds.
 
 inputs:
   channel:
-    description: apt, homebrew, aur or sparkle
+    description: apt, homebrew, aur, sparkle or crates
     required: true
   project:
     description: Project name in the hub's manifest for this channel

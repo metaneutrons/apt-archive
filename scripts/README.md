@@ -218,6 +218,27 @@ exists only in the environment `release-sparkle`. Receipts are kept under
 `receipts/sparkle/<project>/`; from the upload on, a failed run counts as
 `unverified`. A failed run is repeated with the same command.
 
+## crates.io
+
+A project publishes its crates itself, with trusted publishing: the run asks
+crates.io for a token that expires within the hour, so there is no key to keep.
+`cargo publish` also builds the project, and the hub never runs a project's
+code. The hub therefore only checks and records the result:
+
+```bash
+scripts/check-crates.sh --project png2lvgl --tag v0.3.12 --output-dir /new/check
+gh workflow run check-crates.yml -R metaneutrons/release-hub \
+  -f project=png2lvgl -f tag=v0.3.12
+```
+
+Projects are declared in `channels/crates.toml` with every crate they publish.
+Each has to carry the release's version, must not be yanked, and its archive has
+to match the published checksum. crates.io records which repository and commit
+asked for the token; both have to be the project and the tagged commit. A crate
+published with a stored token has no such record and is refused.
+
+Receipts are kept under `receipts/crates/<project>/`.
+
 ## Requests from projects
 
 The action in `request/` starts one publication and waits for exactly the run it
