@@ -239,6 +239,36 @@ published with a stored token has no such record and is refused.
 
 Receipts are kept under `receipts/crates/<project>/`.
 
+## Cargo registry
+
+`crates.metaneutrons.cc` is a static sparse registry for crates that are not on
+crates.io. Here the hub publishes:
+
+```bash
+scripts/check-registry.sh --project ami-rust --tag v0.5.0 --output-dir /new/check
+gh workflow run publish-registry.yml -R metaneutrons/release-hub \
+  -f project=ami-rust -f tag=v0.5.0
+```
+
+Projects are declared in `channels/registry.toml` with every crate they publish.
+The project packages them and releases one attested tar archive that holds
+`<crate>-<version>.crate` for each and `index.jsonl` with their index lines. The
+hub never unpacks a crate or runs a project's code. It checks that each line
+names the released archive by its checksum and that every dependency is either
+declared here or on crates.io. That a line repeats the dependencies in the
+crate's own manifest is for the project to ensure.
+
+Archives and index lines are written once. A published version with other
+content, an older version and a crate of another project are refused.
+`publish-registry.sh` uploads all archives, reads them back without credentials
+and only then extends the index, provided each file is still the one the check
+saw. A run that stopped halfway is completed by the same command.
+
+The hub does not write `config.json` and the landing page `index.html`. The
+bucket key exists only in the environment `release-crates`. Receipts are kept
+under `receipts/registry/<project>/`; from the upload on, a failed run counts as
+`unverified`.
+
 ## Requests from projects
 
 The action in `request/` starts one publication and waits for exactly the run it

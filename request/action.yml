@@ -5,7 +5,7 @@ description: >-
 
 inputs:
   channel:
-    description: apt, homebrew, aur, sparkle or crates
+    description: apt, homebrew, aur, sparkle, crates or registry
     required: true
   project:
     description: Project name in the hub's manifest for this channel

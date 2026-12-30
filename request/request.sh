@@ -10,7 +10,7 @@ hub=repos/metaneutrons/release-hub/actions
 inputs=(-f "inputs[project]=$PROJECT")
 case "$CHANNEL" in
   apt) workflow=publish.yml; inputs+=(-f "inputs[domain]=$DOMAIN") ;;
-  homebrew | aur | sparkle) workflow=publish-$CHANNEL.yml; inputs+=(-f "inputs[tag]=$TAG") ;;
+  homebrew | aur | sparkle | registry) workflow=publish-$CHANNEL.yml; inputs+=(-f "inputs[tag]=$TAG") ;;
   crates) workflow=check-crates.yml; inputs+=(-f "inputs[tag]=$TAG") ;;
   *) fail "unknown channel: $CHANNEL" ;;
 esac

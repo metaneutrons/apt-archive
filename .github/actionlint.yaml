@@ -17,3 +17,6 @@ paths:
   .github/workflows/check-crates.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/publish-registry.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

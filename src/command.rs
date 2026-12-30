@@ -1,7 +1,7 @@
 use crate::{
     archive, aur, channel, crates_io, handoff, homebrew,
     manifest::{Manifest, Result},
-    receipt, release_time, snapshot, sparkle,
+    receipt, registry, release_time, snapshot, sparkle,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use regex::Regex;
@@ -257,6 +257,34 @@ enum Commands {
     },
     /// Records a check of crates.io.
     CratesReceipt(ReleaseReceiptArgs),
+    /// Validates a project and tag, and prints what check-registry.sh needs.
+    RegistryProject {
+        #[arg(long)]
+        channel: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        tag: String,
+    },
+    /// Compares released crates with their release (stdin) and the registry.
+    RegistryCheck {
+        #[arg(long)]
+        channel: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        tag: String,
+        /// Directory with the members of the released archive.
+        #[arg(long)]
+        released: PathBuf,
+        /// Directory with the public index and archive of each crate, if any.
+        #[arg(long)]
+        served: PathBuf,
+        /// Existing directory that receives the new index of each crate.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    RegistryReceipt(ReleaseReceiptArgs),
     /// Validates a project and tag, and prints what check-sparkle.sh needs.
     SparkleProject {
         #[arg(long)]
@@ -706,6 +734,63 @@ pub fn run() -> Result<()> {
             let project = channel.project(&args.project)?;
             project.version(&args.tag)?;
             write_release_receipt(&args, project.target())?;
+        }
+        Commands::RegistryProject {
+            channel,
+            project,
+            tag,
+        } => {
+            let channel = registry::Channel::load(&channel)?;
+            let project = channel.project(&project)?;
+            let version = project.version(&tag)?;
+            println!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                project.source_repo,
+                project.release_workflow,
+                project.built_from.git_ref(&tag),
+                version,
+                project.archive_name(version),
+                channel.site.base_url,
+                channel.site.bucket,
+                channel.site.account_id,
+                project
+                    .crates
+                    .iter()
+                    .map(|name| format!("{name}={}", registry::index_path(name)))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+        }
+        Commands::RegistryCheck {
+            channel,
+            project,
+            tag,
+            released,
+            served,
+            output,
+        } => {
+            let channel = registry::Channel::load(&channel)?;
+            let release: channel::Release = read_stdin_json()?;
+            let verdict = registry::check(
+                &channel,
+                channel.project(&project)?,
+                &tag,
+                &release,
+                &released,
+                &served,
+                &output,
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string(&verdict)
+                    .map_err(|error| format!("AR324 cannot encode the verdict: {error}"))?
+            );
+        }
+        Commands::RegistryReceipt(args) => {
+            let channel = registry::Channel::load(&args.channel)?;
+            let project = channel.project(&args.project)?;
+            project.version(&args.tag)?;
+            write_release_receipt(&args, channel.target(project))?;
         }
         Commands::HomebrewReceipt(args) => {
             let channel = homebrew::Channel::load(&args.channel)?;

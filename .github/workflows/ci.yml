@@ -56,6 +56,9 @@ jobs:
       - name: The update site receives exactly the checked files
         run: scripts/test-publish-sparkle.sh
 
+      - name: The Cargo registry only grows
+        run: scripts/test-publish-registry.sh
+
       - name: A request succeeds only with its own run
         run: scripts/test-request.sh
 

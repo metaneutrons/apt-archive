@@ -9,6 +9,7 @@ mod homebrew;
 mod manifest;
 mod process;
 mod receipt;
+mod registry;
 mod release_time;
 mod snapshot;
 mod sparkle;
