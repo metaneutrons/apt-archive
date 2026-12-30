@@ -1,5 +1,5 @@
 use crate::{
-    archive, aur, channel, handoff, homebrew,
+    archive, aur, channel, crates_io, handoff, homebrew,
     manifest::{Manifest, Result},
     receipt, release_time, snapshot, sparkle,
 };
@@ -232,6 +232,31 @@ enum Commands {
         #[arg(long)]
         aur: PathBuf,
     },
+    /// Validates a project and tag, and prints what check-crates.sh needs.
+    CratesProject {
+        #[arg(long)]
+        channel: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        tag: String,
+    },
+    /// Compares the served crates with their release (stdin) and its commit.
+    CratesCheck {
+        #[arg(long)]
+        channel: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        tag: String,
+        #[arg(long)]
+        commit: String,
+        /// Directory with the answer of crates.io and the archive of each crate.
+        #[arg(long)]
+        served: PathBuf,
+    },
+    /// Records a check of crates.io.
+    CratesReceipt(ReleaseReceiptArgs),
     /// Validates a project and tag, and prints what check-sparkle.sh needs.
     SparkleProject {
         #[arg(long)]
@@ -644,6 +669,43 @@ pub fn run() -> Result<()> {
                 serde_json::to_string(&verdict)
                     .map_err(|error| format!("AR233 cannot encode the verdict: {error}"))?
             );
+        }
+        Commands::CratesProject {
+            channel,
+            project,
+            tag,
+        } => {
+            let channel = crates_io::Channel::load(&channel)?;
+            let project = channel.project(&project)?;
+            println!(
+                "{}\t{}\t{}",
+                project.source_repo,
+                project.version(&tag)?,
+                project.crates.join(" ")
+            );
+        }
+        Commands::CratesCheck {
+            channel,
+            project,
+            tag,
+            commit,
+            served,
+        } => {
+            let channel = crates_io::Channel::load(&channel)?;
+            let release: channel::Release = read_stdin_json()?;
+            let verdict =
+                crates_io::check(channel.project(&project)?, &tag, &commit, &release, &served)?;
+            println!(
+                "{}",
+                serde_json::to_string(&verdict)
+                    .map_err(|error| format!("AR302 cannot encode the verdict: {error}"))?
+            );
+        }
+        Commands::CratesReceipt(args) => {
+            let channel = crates_io::Channel::load(&args.channel)?;
+            let project = channel.project(&args.project)?;
+            project.version(&args.tag)?;
+            write_release_receipt(&args, project.target())?;
         }
         Commands::HomebrewReceipt(args) => {
             let channel = homebrew::Channel::load(&args.channel)?;
