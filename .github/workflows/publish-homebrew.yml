@@ -1,8 +1,8 @@
 name: Publish Homebrew
 
-# Brings the formula of one published release into the tap. A project starts
+# Brings formula and cask of one published release into the tap. A project starts
 # this after its release is public; the same request may be repeated at any
-# time and changes nothing once the tap carries the formula.
+# time and changes nothing once the tap carries them.
 on:
   workflow_dispatch:
     inputs:
@@ -27,7 +27,7 @@ concurrency:
 jobs:
   # Runs the tap's README generator, so this job holds no credential.
   check:
-    name: Check the formula against release and tap
+    name: Check formula and cask against release and tap
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -77,7 +77,7 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Carry the formula into the tap
+    name: Carry formula and cask into the tap
     needs: check
     if: needs.check.outputs.action == 'create' || needs.check.outputs.action == 'update'
     runs-on: ubuntu-24.04
@@ -144,7 +144,7 @@ jobs:
           GH_TOKEN: ${{ steps.merge_token.outputs.token }}
         run: scripts/publish-homebrew.sh merge --change-dir "$CHANGE"
 
-      - name: Read the formula back from the tap
+      - name: Read them back from the tap
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}

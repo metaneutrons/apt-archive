@@ -1,6 +1,6 @@
-# Projects whose Homebrew formula this repository accepts. The formula is built,
-# signed and attested by the project itself; here it is data that gets checked,
-# never code that gets run.
+# Projects whose Homebrew formula and cask this repository accepts. Both are
+# built, signed and attested by the project itself; here they are data that gets
+# checked, never code that gets run.
 
 [tap]
 repository = "metaneutrons/homebrew-tap"
@@ -45,3 +45,15 @@ built_from = "tag"
 tag_prefix = "v"
 formula = "bups"
 archives = 4
+
+[[projects]]
+name = "devknx"
+source_repo = "metaneutrons/devknx"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+formula = "devknx"
+# macOS on ARM only.
+archives = 3
+# The macOS app, published in the same pull request as the formula.
+cask = "devknx-app"

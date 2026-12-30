@@ -36,7 +36,7 @@ channel="$root/channels/aur.toml"
 # Validates project and tag before either reaches gh or git.
 row=$("$tool" aur-project --channel "$channel" --project "$project" --tag "$tag") \
   || fail 'the request does not match the channel manifest'
-IFS=$'\t' read -r source_repo workflow source_ref source_archive package <<< "$row"
+IFS=$'\t' read -r source_repo workflow source_ref source_archive pkgbuild package <<< "$row"
 
 mkdir -p "$output"
 gh release view "$tag" -R "$source_repo" \
@@ -48,7 +48,7 @@ commit=$(gh api "repos/$source_repo/commits/refs/tags/$tag" --jq .sha) \
 
 # The anchor of trust: both files were built by this workflow, on a hosted
 # runner, from the commit the tag names today.
-for asset in PKGBUILD "$project.SRCINFO"; do
+for asset in "$pkgbuild" "$project.SRCINFO"; do
   gh release download "$tag" -R "$source_repo" --pattern "$asset" --output "$output/$asset" \
     || fail "$tag carries no $asset"
   gh attestation verify "$output/$asset" --repo "$source_repo" \
@@ -79,13 +79,13 @@ while IFS= read -r path; do
 done < <(git -C "$output/aur" ls-files)
 
 "$tool" aur-check --channel "$channel" --project "$project" --tag "$tag" \
-  --pkgbuild "$output/PKGBUILD" --srcinfo "$output/$project.SRCINFO" --aur "$output/aur" \
+  --pkgbuild "$output/$pkgbuild" --srcinfo "$output/$project.SRCINFO" --aur "$output/aur" \
   ${source_args[@]+"${source_args[@]}"} \
   < "$output/release.json" > "$output/verdict.json" || fail 'the package was refused'
 
 # Empty for a package the AUR does not have yet.
 base=$(git -C "$output/aur" rev-parse --verify --quiet HEAD || true)
-install -m 0644 "$output/PKGBUILD" "$output/aur/PKGBUILD"
+install -m 0644 "$output/$pkgbuild" "$output/aur/PKGBUILD"
 install -m 0644 "$output/$project.SRCINFO" "$output/aur/.SRCINFO"
 git -C "$output/aur" add --all
 git -C "$output/aur" diff --cached > "$output/aur.diff"
@@ -94,7 +94,7 @@ if [[ "$(jq -r .action "$output/verdict.json")" == unchanged ]]; then
 else
   [[ -s "$output/aur.diff" ]] || fail 'the AUR would not change'
   mkdir "$output/change"
-  cp "$output/PKGBUILD" "$output/change/PKGBUILD"
+  cp "$output/$pkgbuild" "$output/change/PKGBUILD"
   # Without the dot: an artifact upload leaves hidden files out.
   cp "$output/$project.SRCINFO" "$output/change/SRCINFO"
   jq --arg base "$base" \

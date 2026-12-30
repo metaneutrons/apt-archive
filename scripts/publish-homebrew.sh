@@ -5,8 +5,8 @@
 #
 # The directory comes from check-homebrew.sh. Only `open` and `merge` need the
 # token of the tap App in GH_TOKEN; `wait` and `verify` read public state. No
-# code from the tap or a project runs here. The formula reaches the tap's main
-# only through a pull request that the tap's own qualification has passed.
+# code from the tap or a project runs here. Formula and cask reach the tap's main
+# together and only through a pull request that the tap's own qualification has passed.
 set -euo pipefail
 
 fail() { printf '::error::AR220 %s\n' "$*" >&2; exit 1; }
@@ -20,9 +20,15 @@ readonly check='Formula qualification'
 field() { jq -er --arg name "$1" '.[$name] | strings' "$change/plan.json" || fail "the plan carries no $1"; }
 tap=$(field tap); branch=$(field branch); base=$(field base)
 project=$(field project); version=$(field version); tag=$(field tag)
-formula=$(field formula); source_repo=$(field source_repo); sha256=$(field sha256)
-[[ "$(sha256sum "$change/formula.rb" | cut -d' ' -f1)" == "$sha256" ]] \
-  || fail 'the formula is not the one that was checked'
+source_repo=$(field source_repo)
+paths=()
+while IFS=$'\t' read -r path sha256; do
+  [[ "$path" =~ ^(Formula|Casks)/[a-z0-9][a-z0-9-]*\.rb$ ]] || fail "unexpected path '$path'"
+  [[ "$(sha256sum "$change/$path" | cut -d' ' -f1)" == "$sha256" ]] \
+    || fail "$path is not the one that was checked"
+  paths+=("$path")
+done < <(jq -er '.files[] | [.path, .sha256] | @tsv' "$change/plan.json")
+((${#paths[@]} > 0)) || fail 'the plan carries no files'
 
 opened() { cat "$change/$1" 2>/dev/null || fail "there is no $1, run open first"; }
 # The newest run of the required check on one commit: "<status> <conclusion>".
@@ -43,13 +49,16 @@ case "$step" in
     git clone --quiet --depth 1 --branch "$branch" "https://github.com/$tap.git" "$work/tap"
     [[ "$(git -C "$work/tap" rev-parse HEAD)" == "$base" ]] \
       || fail 'the tap has moved since the check; start the whole workflow again'
-    install -m 0644 "$change/formula.rb" "$work/tap/Formula/$formula.rb"
+    for path in "${paths[@]}"; do
+      mkdir -p "$work/tap/${path%/*}"
+      install -m 0644 "$change/$path" "$work/tap/$path"
+    done
     install -m 0644 "$change/README.md" "$work/tap/README.md"
     # This branch belongs to this workflow, so a retry may replace it.
     head_branch="release-hub/$project-$version"
     cd "$work/tap"
     git checkout --quiet -b "$head_branch"
-    git add -- "Formula/$formula.rb" README.md
+    git add -- "${paths[@]}" README.md
     git -c user.name="$login" -c user.email="${id}+${login}@users.noreply.github.com" \
       -c commit.gpgsign=false commit --quiet -m "$project $version"
     git push --quiet --force "https://x-access-token:${GH_TOKEN}@github.com/$tap.git" "HEAD:refs/heads/$head_branch"
@@ -57,7 +66,7 @@ case "$step" in
     number=$(gh pr list --repo "$tap" --head "$head_branch" --state open --json number --jq '.[0].number // empty')
     if [[ -z "$number" ]]; then
       url=$(gh pr create --repo "$tap" --base "$branch" --head "$head_branch" --title "$project $version" \
-        --body "Formula from the attested release $tag of $source_repo, published by ${GITHUB_REPOSITORY:-release-hub}.")
+        --body "Generated from the attested release $tag of $source_repo, published by ${GITHUB_REPOSITORY:-release-hub}.")
       number=${url##*/}
     fi
     [[ "$number" =~ ^[0-9]+$ ]] || fail 'no pull request number'
@@ -93,15 +102,19 @@ case "$step" in
   verify)
     # Byte for byte between two files; a substitution would drop the newline.
     for _ in 1 2 3 4 5 6; do
-      gh api -H 'Accept: application/vnd.github.raw+json' \
-        "repos/$tap/contents/Formula/$formula.rb?ref=$branch" > "$change/published.rb"
-      if cmp -s "$change/published.rb" "$change/formula.rb"; then
-        printf '%s carries exactly the attested formula of %s\n' "$tap" "$tag"
+      missing=''
+      for path in "${paths[@]}"; do
+        gh api -H 'Accept: application/vnd.github.raw+json' \
+          "repos/$tap/contents/$path?ref=$branch" > "$change/published.rb" || true
+        cmp -s "$change/published.rb" "$change/$path" || missing=$path
+      done
+      if [[ -z "$missing" ]]; then
+        printf '%s carries exactly the attested %s of %s\n' "$tap" "${paths[*]}" "$tag"
         exit 0
       fi
       sleep "${POLL_SECONDS:-10}"
     done
-    fail "$tap does not carry the checked formula"
+    fail "$tap does not carry the checked $missing"
     ;;
   *) fail "unknown step: $step" ;;
 esac

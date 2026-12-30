@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   check:
-    name: Check the formula against release and tap
+    name: Check formula and cask against release and tap
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

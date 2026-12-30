@@ -8,7 +8,7 @@ trap 'rm -rf -- "$work"' EXIT
 die() { printf '::error::%s\n' "$1" >&2; exit 1; }
 
 export HOME="$work/home" GIT_CONFIG_NOSYSTEM=1 GH_TOKEN=stand-in WORK="$work" POLL_SECONDS=0
-mkdir -p "$HOME" "$work/bin" "$work/seed/Formula"
+mkdir -p "$HOME" "$work/bin" "$work/seed/Formula" "$work/seed/Casks"
 git config --global init.defaultBranch main
 git config --global user.name t
 git config --global user.email t@example.invalid
@@ -16,6 +16,7 @@ git init --quiet --bare "$work/tap.git"
 git config --global "url.$work/tap.git.insteadOf" https://github.com/owner/homebrew-tap.git
 git config --global --add "url.$work/tap.git.insteadOf" https://x-access-token:stand-in@github.com/owner/homebrew-tap.git
 printf 'old\n' > "$work/seed/Formula/demo.rb"
+printf 'old app\n' > "$work/seed/Casks/demo-app.rb"
 printf 'readme\n' > "$work/seed/README.md"
 git init --quiet "$work/seed"
 git -C "$work/seed" add --all
@@ -37,8 +38,9 @@ case "$*" in
   'pr merge 12 '*'--match-head-commit '*)
     call="$*"
     git -C "$WORK/tap.git" update-ref refs/heads/main "${call##* }" ;;
-  'api -H Accept: application/vnd.github.raw+json repos/owner/homebrew-tap/contents/Formula/demo.rb?ref=main')
-    git -C "$WORK/tap.git" show main:Formula/demo.rb ;;
+  'api -H Accept: application/vnd.github.raw+json repos/owner/homebrew-tap/contents/'*'?ref=main')
+    call="$*"; path=${call##*/contents/}
+    git -C "$WORK/tap.git" show "main:${path%\?ref=main}" ;;
   *) echo "unexpected call: $*" >&2; exit 9 ;;
 esac
 GH
@@ -46,12 +48,15 @@ chmod +x "$work/bin/gh"
 PATH="$work/bin:$PATH"
 
 base=$(git -C "$work/tap.git" rev-parse main)
-mkdir "$work/change"
-printf 'new\n' > "$work/change/formula.rb"
+mkdir -p "$work/change/Formula" "$work/change/Casks"
+printf 'new\n' > "$work/change/Formula/demo.rb"
+printf 'new app\n' > "$work/change/Casks/demo-app.rb"
+sha() { sha256sum "$work/change/$1" | cut -d' ' -f1; }
 printf 'new readme\n' > "$work/change/README.md"
-jq -n --arg base "$base" --arg sha "$(sha256sum "$work/change/formula.rb" | cut -d' ' -f1)" \
+jq -n --arg base "$base" --arg formula "$(sha Formula/demo.rb)" --arg cask "$(sha Casks/demo-app.rb)" \
   '{tap: "owner/homebrew-tap", branch: "main", $base, source_repo: "owner/demo", project: "demo",
-    tag: "v1.0.0", version: "1.0.0", formula: "demo", sha256: $sha}' > "$work/change/plan.json"
+    tag: "v1.0.0", version: "1.0.0", files: [{path: "Formula/demo.rb", sha256: $formula},
+      {path: "Casks/demo-app.rb", sha256: $cask}]}' > "$work/change/plan.json"
 run() { "$here/publish-homebrew.sh" "$1" --change-dir "$work/change" >"$work/out" 2>&1; }
 refused() { if run "$1"; then die "$3"; fi; grep -Fq "$2" "$work/out" || { cat "$work/out"; die "$3 (other reason)"; }; }
 main() { git -C "$work/tap.git" rev-parse main; }
@@ -76,14 +81,32 @@ run wait || die 'a passed qualification was not recognised'
 echo 'Something else' > "$work/contexts"
 refused merge 'no longer required' 'an unprotected tap was accepted'
 [[ "$(main)" == "$base" ]] || die 'a refused merge changed main'
-refused verify 'does not carry' 'verify missed the old formula'
+refused verify 'does not carry' 'verify missed the old files'
 
 echo 'Other,Formula qualification' > "$work/contexts"
 run merge || { cat "$work/out"; die 'merge failed'; }
-run verify || die 'verify did not recognise the published formula'
-[[ "$(git -C "$work/tap.git" diff --name-only "$base" main | tr '\n' ' ')" == 'Formula/demo.rb README.md ' ]] \
+run verify || die 'verify did not recognise the published files'
+published=$(main)
+git -C "$work/seed" fetch --quiet "$work/tap.git" main
+git -C "$work/seed" checkout --quiet -B half FETCH_HEAD
+printf 'old app\n' > "$work/seed/Casks/demo-app.rb"
+git -C "$work/seed" commit --quiet -am half
+git -C "$work/seed" push --quiet --force "$work/tap.git" HEAD:main
+refused verify 'does not carry the checked Casks/demo-app.rb' 'a stale cask was not noticed'
+git -C "$work/tap.git" update-ref refs/heads/main "$published"
+[[ "$(git -C "$work/tap.git" diff --name-only "$base" main | tr '\n' ' ')" == 'Casks/demo-app.rb Formula/demo.rb README.md ' ]] \
   || die 'something else changed in the tap'
 refused open 'has moved' 'a stale check was published'
-printf 'tampered\n' >> "$work/change/formula.rb"
-refused open 'not the one that was checked' 'a changed formula was accepted'
+cp "$work/change/Casks/demo-app.rb" "$work/cask"
+printf 'tampered\n' >> "$work/change/Casks/demo-app.rb"
+refused open 'Casks/demo-app.rb is not the one that was checked' 'a changed cask was accepted'
+cp "$work/cask" "$work/change/Casks/demo-app.rb"
+cp "$work/change/plan.json" "$work/plan"
+jq '.files[1].path = "Casks/../scripts/x.rb"' "$work/plan" > "$work/change/plan.json"
+refused open 'unexpected path' 'a path outside Formula and Casks was accepted'
+jq '.files = []' "$work/plan" > "$work/change/plan.json"
+refused open 'carries no files' 'an empty plan was accepted'
+cp "$work/plan" "$work/change/plan.json"
+printf 'tampered\n' >> "$work/change/Formula/demo.rb"
+refused open 'Formula/demo.rb is not the one that was checked' 'a changed formula was accepted'
 printf 'publish-homebrew: all contracts hold\n'
