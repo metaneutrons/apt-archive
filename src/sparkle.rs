@@ -163,8 +163,8 @@ impl Channel {
             domain: self.feed_url(project),
             source_repo: &project.source_repo,
             steps: Steps {
-                preparing: &["change", "preflight"],
-                writing: &["archive", "feed", "verify"],
+                preparing: &["change", "preflight", "archive"],
+                writing: &["feed", "verify"],
             },
         }
     }
@@ -349,7 +349,7 @@ fn render(
       <sparkle:version>{build}</sparkle:version>
       <sparkle:shortVersionString>{version}</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>{system}</sparkle:minimumSystemVersion>{hardware}
-      <enclosure url="{base}/{name}/{archive}" length="{length}" type="application/octet-stream" sparkle:edSignature="{signature}"/>
+      <enclosure url="https://github.com/{repo}/releases/download/{tag}/{archive}" length="{length}" type="application/octet-stream" sparkle:edSignature="{signature}"/>
     </item>
   </channel>
 </rss>
@@ -360,7 +360,6 @@ fn render(
         repo = project.source_repo,
         build = info.build,
         system = info.minimum_system,
-        base = channel.site.base_url,
         archive = project.archive_name(tag),
     )
 }
@@ -493,7 +492,7 @@ mod tests {
         assert_eq!(first.action, Action::Create);
         assert!(
             feed.contains(
-                r#"url="https://updates.example.org/demo/demo-v1.9.0.app.zip" length="3""#
+                r#"url="https://github.com/owner/demo/releases/download/v1.9.0/demo-v1.9.0.app.zip" length="3""#
             )
         );
         let again = Case::new("1.9.0", "1.9.0").after(&feed).run().unwrap().0;

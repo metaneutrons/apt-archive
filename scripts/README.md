@@ -202,11 +202,12 @@ gh workflow run publish-sparkle.yml -R metaneutrons/release-hub \
   -f project=devknx -f tag=v0.6.0
 ```
 
-`publish-sparkle.sh` uploads the archive under a name that is never overwritten,
-reads it back from the public address and only then replaces the feed, provided
-the feed is still the one the check saw. Older archives stay. The bucket key
+`publish-sparkle.sh` compares the public, versioned GitHub download with the
+verified ZIP before updating the feed and again after publication. Only the
+XML file is written to R2, conditionally on the previous feed. Keep old R2
+archives for clients with cached feeds. The bucket key
 exists only in the environment `release-sparkle`. Receipts are kept under
-`receipts/sparkle/<project>/`; from the upload on, a failed run counts as
+`receipts/sparkle/<project>/`; from the feed write on, a failed run counts as
 `unverified`. A failed run is repeated with the same command.
 
 ## Local acceptance

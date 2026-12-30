@@ -107,11 +107,8 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: scripts/publish-sparkle.sh preflight --change-dir "$CHANGE"
 
-      - name: Upload the app and read it back
+      - name: Verify the public GitHub release asset
         id: archive
-        env:
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: scripts/publish-sparkle.sh archive --change-dir "$CHANGE"
 
       - name: Announce it

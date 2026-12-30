@@ -2,12 +2,11 @@
 # Carries a change prepared by check-sparkle.sh to the update site.
 #
 #   publish-sparkle.sh preflight --change-dir <directory>   reads the bucket only
-#   publish-sparkle.sh archive   --change-dir <directory>   uploads the app
+#   publish-sparkle.sh archive   --change-dir <directory>   checks the public GitHub asset
 #   publish-sparkle.sh feed      --change-dir <directory>   announces it
 #   publish-sparkle.sh verify    --change-dir <directory>   needs no credential
 #
-# All but `verify` need R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY. Installed
-# apps only follow the feed, so nobody notices the archive before `feed` runs.
+# Only preflight and feed require R2 credentials. ZIPs stay on GitHub.
 # Repeating any step after a success is harmless.
 set -euo pipefail
 
@@ -30,6 +29,11 @@ base=$(field base); base_url=$(field base_url); bucket=$(field bucket); account_
 [[ "$(sha "$change/archive.zip")" == "$(field sha256)" ]] || fail 'the archive is not the checked file'
 [[ "$(sha "$change/appcast.xml")" == "$(field feed_sha256)" ]] || fail 'the feed is not the checked file'
 
+repo=$(field source_repo); tag=$(field tag)
+[[ "$repo" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || fail 'invalid repository'
+[[ "$tag" =~ ^([a-z0-9][a-z0-9-]*-)?v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'invalid tag'
+download="https://github.com/$repo/releases/download/$tag/$archive"
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
@@ -50,8 +54,8 @@ fetch() {
 serves() {
   local attempt
   for attempt in {1..12}; do
-    if curl --fail --silent --show-error --max-time 120 --proto '=https' \
-         --output "$work/public" "$base_url/$project/$1" && cmp -s "$work/public" "$2"; then
+    if curl --location --fail --silent --show-error --max-time 120 --proto '=https' \
+         --output "$work/public" "$1" && cmp -s "$work/public" "$2"; then
       return 0
     fi
     ((attempt == 12)) || sleep "${POLL_SECONDS:-5}"
@@ -59,7 +63,7 @@ serves() {
   return 1
 }
 
-if [[ "$step" != verify ]]; then
+if [[ "$step" == preflight || "$step" == feed ]]; then
   [[ -n "${R2_ACCESS_KEY_ID:-}" && -n "${R2_SECRET_ACCESS_KEY:-}" ]] || fail 'the R2 credential is not set'
   # The CLI reads them from the environment; they are never printed.
   export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
@@ -72,19 +76,10 @@ case "$step" in
     r2 head-bucket --bucket "$bucket" >/dev/null || fail "cannot reach bucket $bucket"
     ;;
   archive)
-    etag=$(fetch "$project/$archive" "$work/archive")
-    if [[ -n "$etag" ]]; then
-      cmp -s "$work/archive" "$change/archive.zip" || fail "$archive exists with other content"
-      printf 'the bucket already holds %s\n' "$archive"
-    else
-      r2 put-object --bucket "$bucket" --key "$project/$archive" --body "$change/archive.zip" \
-        --content-type application/zip --cache-control 'public, max-age=31536000, immutable' \
-        --if-none-match '*' >/dev/null || fail "cannot upload $archive"
-    fi
-    serves "$archive" "$change/archive.zip" || fail "the site does not serve $archive"
+    serves "$download" "$change/archive.zip" || fail "the site does not serve $archive"
     ;;
   feed)
-    serves "$archive" "$change/archive.zip" || fail "the site does not serve $archive"
+    serves "$download" "$change/archive.zip" || fail "the site does not serve $archive"
     etag=$(fetch "$project/appcast.xml" "$work/feed")
     if [[ -n "$etag" ]] && cmp -s "$work/feed" "$change/appcast.xml"; then
       printf 'the feed already announces %s %s\n' "$project" "$version"
@@ -99,8 +94,8 @@ case "$step" in
     printf 'announced %s %s\n' "$project" "$version"
     ;;
   verify)
-    serves appcast.xml "$change/appcast.xml" || fail "the site does not announce $project $version"
-    serves "$archive" "$change/archive.zip" || fail "the site does not serve $archive"
+    serves "$base_url/$project/appcast.xml" "$change/appcast.xml" || fail "the site does not announce $project $version"
+    serves "$download" "$change/archive.zip" || fail "the site does not serve $archive"
     printf 'the site serves exactly the checked files of %s %s\n' "$project" "$version"
     ;;
   *) fail "unknown step: $step" ;;
