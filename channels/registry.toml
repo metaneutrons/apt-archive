@@ -1,0 +1,35 @@
+# The Cargo registry of crates that are not on crates.io. A project packages its
+# crates itself and releases them with their index lines in one attested archive.
+#
+# {version} stands for the version of the release tag. The archive is an
+# uncompressed tar with <crate>-<version>.crate for every crate and index.jsonl
+# with one index line for each. List a crate after those it depends on: the
+# index is written in this order.
+
+[site]
+base_url = "https://crates.metaneutrons.cc"
+bucket = "crates-metaneutrons-cc"
+account_id = "75c542b89c574c484445811558435ba7"
+
+[[projects]]
+name = "ami-rust"
+source_repo = "metaneutrons/ami-rust"
+release_workflow = ".github/workflows/toolchain-release.yml"
+built_from = "main"
+tag_prefix = "v"
+archive = "ami-rust-{version}-crates.tar"
+crates = [
+  "aros-sys",
+  "aros",
+  "aros-mui-sys",
+  "aros-mui",
+  "aros-timer",
+  "aros-graphics",
+  "aros-intuition",
+  "aros-asl",
+  "aros-locale",
+  "aros-icon",
+  "aros-workbench",
+  "aros-elf",
+  "aros-native-build",
+]
