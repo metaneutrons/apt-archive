@@ -58,8 +58,9 @@ case "$step" in
     ;;
   verify)
     # The repository is what gets built, the RPC answer is what AUR helpers
-    # compare with the installed version. Both lag behind a push.
-    for attempt in {1..20}; do
+    # compare with the installed version. Both lag behind a push, the RPC answer
+    # by more than five minutes at times, hence twenty.
+    for attempt in {1..80}; do
       rm -rf -- "$work/aur"
       if git clone --quiet --depth 1 "https://aur.archlinux.org/$package.git" "$work/aur" \
         && carries_change "$work/aur" \
@@ -70,7 +71,7 @@ case "$step" in
         printf 'the AUR serves exactly the attested files of %s %s\n' "$package" "$version"
         exit 0
       fi
-      ((attempt == 20)) || sleep "${POLL_SECONDS:-15}"
+      ((attempt == 80)) || sleep "${POLL_SECONDS:-15}"
     done
     fail "the AUR does not serve $package $version"
     ;;
