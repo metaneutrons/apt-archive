@@ -2,11 +2,16 @@
 # Carries a change prepared by check-sparkle.sh to the update site.
 #
 #   publish-sparkle.sh preflight --change-dir <directory>   reads the bucket only
-#   publish-sparkle.sh archive   --change-dir <directory>   checks the public GitHub asset
+#   publish-sparkle.sh archive   --change-dir <directory>   makes the app available
 #   publish-sparkle.sh feed      --change-dir <directory>   announces it
 #   publish-sparkle.sh verify    --change-dir <directory>   needs no credential
 #
-# Only preflight and feed require R2 credentials. ZIPs stay on GitHub.
+# The app of a public release is downloaded from there, and nothing is uploaded.
+# Only an app that nobody can download there is copied to the site.
+#
+# All but `verify`, and `archive` for a public release, need R2_ACCESS_KEY_ID
+# and R2_SECRET_ACCESS_KEY. Installed apps only follow the feed, so nobody
+# notices the archive before `feed` runs.
 # Repeating any step after a success is harmless.
 set -euo pipefail
 
@@ -21,18 +26,19 @@ field() { jq -er --arg name "$1" '.[$name] | strings' "$change/plan.json" || fai
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 project=$(field project); version=$(field version); archive=$(field archive)
 base=$(field base); base_url=$(field base_url); bucket=$(field bucket); account_id=$(field account_id)
+hosting=$(field hosting); archive_url=$(field archive_url)
 [[ "$project" =~ ^[a-z0-9][a-z0-9-]{1,63}$ ]] || fail 'the project name is malformed'
 [[ "$archive" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$ ]] || fail 'the archive name is malformed'
 [[ -z "$base" || "$base" =~ ^[0-9a-f]{64}$ ]] || fail 'the base digest is malformed'
 [[ "$base_url" =~ ^https://[a-z0-9.-]+$ ]] || fail 'the site address is malformed'
 [[ "$bucket" =~ ^[a-z0-9-]+$ && "$account_id" =~ ^[0-9a-f]{32}$ ]] || fail 'the bucket is malformed'
+case "$hosting" in
+  release) [[ "$archive_url" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/releases/download/[a-z0-9.-]+/"$archive"$ ]] ;;
+  site)    [[ "$archive_url" == "$base_url/$project/$archive" ]] ;;
+  *) false ;;
+esac || fail 'the download address is malformed'
 [[ "$(sha "$change/archive.zip")" == "$(field sha256)" ]] || fail 'the archive is not the checked file'
 [[ "$(sha "$change/appcast.xml")" == "$(field feed_sha256)" ]] || fail 'the feed is not the checked file'
-
-repo=$(field source_repo); tag=$(field tag)
-[[ "$repo" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || fail 'invalid repository'
-[[ "$tag" =~ ^([a-z0-9][a-z0-9-]*-)?v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'invalid tag'
-download="https://github.com/$repo/releases/download/$tag/$archive"
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -50,12 +56,13 @@ fetch() {
   fi
 }
 
-# Waits until the site serves exactly this file, as an installed app sees it.
+# Waits until an address serves exactly this file, as an installed app sees it.
+# GitHub redirects to its download host.
 serves() {
   local attempt
   for attempt in {1..12}; do
-    if curl --location --fail --silent --show-error --max-time 120 --proto '=https' \
-         --output "$work/public" "$1" && cmp -s "$work/public" "$2"; then
+    if curl --fail --silent --show-error --location --max-time 120 \
+         --proto '=https' --proto-redir '=https' --output "$work/public" "$1" && cmp -s "$work/public" "$2"; then
       return 0
     fi
     ((attempt == 12)) || sleep "${POLL_SECONDS:-5}"
@@ -63,7 +70,7 @@ serves() {
   return 1
 }
 
-if [[ "$step" == preflight || "$step" == feed ]]; then
+if [[ "$step" != verify && "$step:$hosting" != archive:release ]]; then
   [[ -n "${R2_ACCESS_KEY_ID:-}" && -n "${R2_SECRET_ACCESS_KEY:-}" ]] || fail 'the R2 credential is not set'
   # The CLI reads them from the environment; they are never printed.
   export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
@@ -76,10 +83,24 @@ case "$step" in
     r2 head-bucket --bucket "$bucket" >/dev/null || fail "cannot reach bucket $bucket"
     ;;
   archive)
-    serves "$download" "$change/archive.zip" || fail "the site does not serve $archive"
+    if [[ "$hosting" == release ]]; then
+      serves "$archive_url" "$change/archive.zip" || fail "the release does not serve $archive"
+      printf 'the public release serves %s; nothing to upload\n' "$archive"
+      exit 0
+    fi
+    etag=$(fetch "$project/$archive" "$work/archive")
+    if [[ -n "$etag" ]]; then
+      cmp -s "$work/archive" "$change/archive.zip" || fail "$archive exists with other content"
+      printf 'the bucket already holds %s\n' "$archive"
+    else
+      r2 put-object --bucket "$bucket" --key "$project/$archive" --body "$change/archive.zip" \
+        --content-type application/zip --cache-control 'public, max-age=31536000, immutable' \
+        --if-none-match '*' >/dev/null || fail "cannot upload $archive"
+    fi
+    serves "$archive_url" "$change/archive.zip" || fail "$archive_url does not serve the checked file"
     ;;
   feed)
-    serves "$download" "$change/archive.zip" || fail "the site does not serve $archive"
+    serves "$archive_url" "$change/archive.zip" || fail "$archive_url does not serve the checked file"
     etag=$(fetch "$project/appcast.xml" "$work/feed")
     if [[ -n "$etag" ]] && cmp -s "$work/feed" "$change/appcast.xml"; then
       printf 'the feed already announces %s %s\n' "$project" "$version"
@@ -95,8 +116,8 @@ case "$step" in
     ;;
   verify)
     serves "$base_url/$project/appcast.xml" "$change/appcast.xml" || fail "the site does not announce $project $version"
-    serves "$download" "$change/archive.zip" || fail "the site does not serve $archive"
-    printf 'the site serves exactly the checked files of %s %s\n' "$project" "$version"
+    serves "$archive_url" "$change/archive.zip" || fail "$archive_url does not serve the checked file"
+    printf 'installed apps get exactly the checked files of %s %s\n' "$project" "$version"
     ;;
   *) fail "unknown step: $step" ;;
 esac

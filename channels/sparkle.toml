@@ -2,6 +2,9 @@
 # archive with its own Sparkle key and releases the signature next to it; only
 # the public key is known here. An update that the installed apps would not
 # accept is therefore refused, and nothing here could sign one.
+#
+# Installed apps download the archive from the GitHub release. It is copied to
+# the bucket only while the source repository is private.
 
 [site]
 base_url = "https://updates.metaneutrons.cc"

@@ -253,6 +253,9 @@ enum Commands {
         archive: PathBuf,
         #[arg(long)]
         signature: PathBuf,
+        /// Where installed apps download the archive.
+        #[arg(long)]
+        hosting: sparkle::Hosting,
         /// Info.plist taken out of the archive.
         #[arg(long)]
         info: PathBuf,
@@ -686,6 +689,7 @@ pub fn run() -> Result<()> {
             tag,
             archive,
             signature,
+            hosting,
             info,
             current_feed,
             feed,
@@ -696,6 +700,7 @@ pub fn run() -> Result<()> {
                 &channel,
                 channel.project(&project)?,
                 &tag,
+                hosting,
                 &release,
                 &sparkle::Files {
                     archive: &archive,

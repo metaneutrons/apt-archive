@@ -202,12 +202,20 @@ gh workflow run publish-sparkle.yml -R metaneutrons/release-hub \
   -f project=devknx -f tag=v0.6.0
 ```
 
-`publish-sparkle.sh` compares the public, versioned GitHub download with the
-verified ZIP before updating the feed and again after publication. Only the
-XML file is written to R2, conditionally on the previous feed. Keep old R2
-archives for clients with cached feeds. The bucket key
+The bucket holds the feed only: it points to the asset of the public GitHub
+release, so no archive is stored twice. While the source repository is private,
+nobody could download that asset; then the archive is copied to the bucket under
+a name that is never overwritten. Each run asks GitHub which case applies, and a
+version that is already announced may move from one place to the other.
+
+`publish-sparkle.sh` first downloads the archive from the address the feed will
+name, without credentials, and only then replaces the feed, provided the feed is
+still the one the check saw. Making a repository private or deleting a release
+breaks the download until the next run. The token of the workflow reads public
+repositories only, so the first private project also needs a read credential for
+its repository in the check; without one the run stops before it writes. The bucket key
 exists only in the environment `release-sparkle`. Receipts are kept under
-`receipts/sparkle/<project>/`; from the feed write on, a failed run counts as
+`receipts/sparkle/<project>/`; from the upload on, a failed run counts as
 `unverified`. A failed run is repeated with the same command.
 
 ## Local acceptance
