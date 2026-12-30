@@ -42,22 +42,24 @@ cat > "$work/bin/curl" <<'CURL'
 #!/usr/bin/env bash
 while (($#)); do case "$1" in --output) out=$2; shift 2 ;; https://*) url=$1; shift ;; *) shift ;; esac; done
 case "$url" in
-  https://github.com/owner/demo/releases/download/v*/demo-v*.zip)
-    cp "$WORK/github/${url#https://github.com/owner/demo/releases/download/}" "$out" 2>/dev/null ;;
-  https://updates.example.org/demo/appcast.xml) cp "$WORK/bucket/demo/appcast.xml" "$out" ;;
+  https://updates.example.org/*) cp "$WORK/bucket/${url#https://updates.example.org/}" "$out" ;;
+  https://github.com/*) cp "$WORK/github/${url#https://github.com/}" "$out" ;;
   *) exit 1 ;;
-esac
+esac 2>/dev/null
 CURL
 chmod +x "$work/bin/aws" "$work/bin/curl"
 PATH="$work/bin:$PATH"
 
 sha() { sha256sum "$1" | cut -d' ' -f1; }
+hosting=site; site=https://updates.example.org/demo
 plan() {
+  local url="$site/demo-v$2.zip"
+  [[ "$hosting" == site ]] || url="https://github.com/owner/demo/releases/download/v$2/demo-v$2.zip"
   jq -n --arg base "$1" --arg version "$2" --arg a "$(sha "$work/change/archive.zip")" \
-    --arg f "$(sha "$work/change/appcast.xml")" --arg account "$(printf 'a%.0s' {1..32})" \
-    '{$base, $version, project: "demo", source_repo: "owner/demo", tag: "v\($version)", archive: "demo-v\($version).zip",
+    --arg f "$(sha "$work/change/appcast.xml")" --arg hosting "$hosting" --arg url "${3:-$url}" --arg account "$(printf 'a%.0s' {1..32})" \
+    '{$base, $version, project: "demo", tag: "v\($version)", archive: "demo-v\($version).zip",
       sha256: $a, feed_sha256: $f, base_url: "https://updates.example.org", bucket: "updates",
-      account_id: $account}' > "$work/change/plan.json"
+      account_id: $account, $hosting, archive_url: $url}' > "$work/change/plan.json"
 }
 run() { "$here/publish-sparkle.sh" "$1" --change-dir "$work/change" > "$work/out" 2>&1; }
 passes() { run "$1" || { cat "$work/out"; die "$2"; }; }
@@ -69,28 +71,25 @@ printf 'app 1' > "$work/change/archive.zip"; printf 'feed 1' > "$work/change/app
 plan '' 1.0.0
 passes preflight 'the bucket was not found'
 [[ ! -e "$work/writes" ]] || die 'the preflight wrote something'
-refused feed 'does not serve demo-v1.0.0.zip' 'a missing archive was announced'
-mkdir -p "$work/github/v1.0.0" "$work/github/v1.1.0"
-cp "$work/change/archive.zip" "$work/github/v1.0.0/demo-v1.0.0.zip"
-R2_ACCESS_KEY_ID='' passes archive 'a public asset required credentials'
+refused feed 'demo-v1.0.0.zip does not serve' 'a missing archive was announced'
+passes archive 'a first upload failed'
 [[ ! -e "$bucket/appcast.xml" ]] || die 'the archive step announced something'
 passes feed 'a first feed failed'
 passes verify 'the published files were not recognised'
-[[ "$(writes)" == 1 ]] || die 'only one feed write expected'
-passes archive 'a repeated check failed'; passes feed 'a repeated feed failed'
-[[ "$(writes)" == 1 ]] || die 'a repetition wrote something'
+[[ "$(writes)" == 2 ]] || die 'a first publication is two writes'
+passes archive 'a repeated upload failed'; passes feed 'a repeated feed failed'
+[[ "$(writes)" == 2 ]] || die 'a repetition wrote something'
 
 # The next version, once with a stale and once with the current base.
 first=$(sha "$bucket/appcast.xml")
 printf 'app 2' > "$work/change/archive.zip"; printf 'feed 2' > "$work/change/appcast.xml"
 plan '' 1.1.0
-cp "$work/change/archive.zip" "$work/github/v1.1.0/demo-v1.1.0.zip"
-passes archive 'a second asset check failed'
+passes archive 'a second upload failed'
 refused feed 'changed since the check' 'a stale check was published'
 plan "$first" 1.1.0
 passes feed 'an update failed'
 passes verify 'the update was not recognised'
-[[ "$(cat "$work/writes")" == $'demo/appcast.xml\ndemo/appcast.xml' ]] || die 'unexpected R2 writes'
+[[ -f "$bucket/demo-v1.0.0.zip" ]] || die 'an older archive disappeared'
 
 touch "$work/broken"
 refused feed 'cannot read demo/appcast.xml' 'an unreadable feed counted as missing'
@@ -98,7 +97,27 @@ rm "$work/broken"
 printf 'app 3' > "$work/change/archive.zip"
 refused archive 'is not the checked file' 'a file other than the checked one was accepted'
 plan "$first" 1.1.0
-refused archive 'does not serve' 'a published archive was replaced'
+refused archive 'exists with other content' 'a published archive was replaced'
 refused verify 'does not serve' 'foreign content was accepted'
-R2_ACCESS_KEY_ID='' refused feed 'is not set' 'an upload without a key was attempted'
+R2_ACCESS_KEY_ID='' refused archive 'is not set' 'an upload without a key was attempted'
+
+# A public release serves its own archive, so only the feed is written.
+hosting=release; assets="$work/github/owner/demo/releases/download/v2.0.0"
+before=$(writes); feed_now=$(sha "$bucket/appcast.xml"); mkdir -p "$assets"
+printf 'app 4' > "$work/change/archive.zip"; printf 'feed 4' > "$work/change/appcast.xml"
+plan "$feed_now" 2.0.0
+refused archive 'the release does not serve' 'a missing release asset was accepted'
+printf 'other' > "$assets/demo-v2.0.0.zip"
+refused feed 'does not serve the checked file' 'a replaced release asset was announced'
+cp "$work/change/archive.zip" "$assets/demo-v2.0.0.zip"
+R2_ACCESS_KEY_ID='' passes archive 'a release asset was not recognised without a key'
+[[ "$(writes)" == "$before" ]] || die 'the archive of a public release was uploaded'
+passes feed 'a feed for a release asset failed'
+passes verify 'the release asset was not recognised at the end'
+[[ "$(writes)" == $((before + 1)) && ! -e "$bucket/demo-v2.0.0.zip" ]] \
+  || die 'more than the feed was written for a public release'
+for url in https://example.net/demo-v2.0.0.zip "$site/demo-v2.0.0.zip"; do
+  plan "$feed_now" 2.0.0 "$url"
+  refused archive 'download address is malformed' "the address $url was accepted"
+done
 echo 'publish-sparkle: all contracts hold'

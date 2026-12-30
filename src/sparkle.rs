@@ -47,6 +47,23 @@ pub struct Project {
     pub hardware: Option<String>,
 }
 
+/// Where installed apps download the archive. A public GitHub release already
+/// serves it; only what nobody can download there is copied to the site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Hosting {
+    Release,
+    Site,
+}
+
+impl Hosting {
+    fn other(self) -> Self {
+        match self {
+            Self::Release => Self::Site,
+            Self::Site => Self::Release,
+        }
+    }
+}
+
 /// What the app says about itself.
 #[derive(Debug, Deserialize)]
 pub struct Info {
@@ -71,6 +88,7 @@ pub struct Verdict {
     pub version: String,
     pub build: String,
     pub archive: String,
+    pub archive_url: String,
     pub sha256: String,
     pub feed_sha256: String,
     pub feed_version: Option<String>,
@@ -163,14 +181,25 @@ impl Channel {
             domain: self.feed_url(project),
             source_repo: &project.source_repo,
             steps: Steps {
-                preparing: &["change", "preflight", "archive"],
-                writing: &["feed", "verify"],
+                preparing: &["change", "preflight"],
+                writing: &["archive", "feed", "verify"],
             },
         }
     }
 
     pub fn feed_url(&self, project: &Project) -> String {
         format!("{}/{}/appcast.xml", self.site.base_url, project.name)
+    }
+
+    fn archive_url(&self, project: &Project, tag: &str, hosting: Hosting) -> String {
+        let archive = project.archive_name(tag);
+        match hosting {
+            Hosting::Release => format!(
+                "https://github.com/{}/releases/download/{tag}/{archive}",
+                project.source_repo
+            ),
+            Hosting::Site => format!("{}/{}/{archive}", self.site.base_url, project.name),
+        }
     }
 }
 
@@ -235,6 +264,7 @@ pub fn check(
     channel: &Channel,
     project: &Project,
     tag: &str,
+    hosting: Hosting,
     release: &Release,
     files: &Files<'_>,
 ) -> Result<(Verdict, String)> {
@@ -275,14 +305,21 @@ pub fn check(
         .map_err(|error| format!("AR262 cannot read the Info.plist of {name}: {error}"))?;
     project.validate_app(&info, version, &channel.feed_url(project))?;
 
-    let feed = render(channel, project, tag, &info, &encoded, archive.len());
-    let (action, feed_version) = compare(&feed, version, &info.build, files.current_feed)?;
+    let feed_with = |hosting| {
+        let url = channel.archive_url(project, tag, hosting);
+        render(channel, project, tag, &info, &encoded, archive.len(), &url)
+    };
+    let feed = feed_with(hosting);
+    let elsewhere = feed_with(hosting.other());
+    let (action, feed_version) =
+        compare(&feed, &elsewhere, version, &info.build, files.current_feed)?;
     let verdict = Verdict {
         project: project.name.clone(),
         tag: tag.to_string(),
         version: version.to_string(),
         build: info.build,
         archive: name,
+        archive_url: channel.archive_url(project, tag, hosting),
         sha256,
         feed_sha256: format!("{:x}", Sha256::digest(&feed)),
         feed_version,
@@ -291,8 +328,10 @@ pub fn check(
     Ok((verdict, feed))
 }
 
+/// `elsewhere` is the same feed with the archive at the other place.
 fn compare(
     feed: &str,
+    elsewhere: &str,
     version: &str,
     build: &str,
     current: &Path,
@@ -312,6 +351,9 @@ fn compare(
     let current_build = only(&FEED_BUILD, &NUMBERS)?;
     if current == feed {
         return Ok((Action::Unchanged, Some(current_version)));
+    }
+    if current == elsewhere {
+        return Ok((Action::Update, Some(current_version)));
     }
     if current_version == version {
         return Err(format!("AR263 the site serves a different {version}"));
@@ -333,6 +375,7 @@ fn render(
     info: &Info,
     signature: &str,
     length: usize,
+    archive_url: &str,
 ) -> String {
     let hardware = project.hardware.as_ref().map_or(String::new(), |value| {
         format!("\n      <sparkle:hardwareRequirements>{value}</sparkle:hardwareRequirements>")
@@ -349,7 +392,7 @@ fn render(
       <sparkle:version>{build}</sparkle:version>
       <sparkle:shortVersionString>{version}</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>{system}</sparkle:minimumSystemVersion>{hardware}
-      <enclosure url="https://github.com/{repo}/releases/download/{tag}/{archive}" length="{length}" type="application/octet-stream" sparkle:edSignature="{signature}"/>
+      <enclosure url="{archive_url}" length="{length}" type="application/octet-stream" sparkle:edSignature="{signature}"/>
     </item>
   </channel>
 </rss>
@@ -360,7 +403,6 @@ fn render(
         repo = project.source_repo,
         build = info.build,
         system = info.minimum_system,
-        archive = project.archive_name(tag),
     )
 }
 
@@ -408,6 +450,7 @@ mod tests {
         bundle_id: &'static str,
         feed_url: &'static str,
         current: Option<String>,
+        hosting: Hosting,
     }
 
     impl Case {
@@ -422,11 +465,17 @@ mod tests {
                 bundle_id: "org.example.demo",
                 feed_url: "https://updates.example.org/demo/appcast.xml",
                 current: None,
+                hosting: Hosting::Release,
             }
         }
 
         fn after(mut self, feed: &str) -> Self {
             self.current = Some(feed.into());
+            self
+        }
+
+        fn on_the_site(mut self) -> Self {
+            self.hosting = Hosting::Site;
             self
         }
 
@@ -470,6 +519,7 @@ mod tests {
                 &channel,
                 project,
                 &tag,
+                self.hosting,
                 &release,
                 &Files {
                     archive: &path("app.zip"),
@@ -490,16 +540,39 @@ mod tests {
     fn tells_create_update_and_unchanged_apart() {
         let (first, feed) = Case::new("1.9.0", "1.9.0").run().unwrap();
         assert_eq!(first.action, Action::Create);
-        assert!(
-            feed.contains(
-                r#"url="https://github.com/owner/demo/releases/download/v1.9.0/demo-v1.9.0.app.zip" length="3""#
-            )
-        );
         let again = Case::new("1.9.0", "1.9.0").after(&feed).run().unwrap().0;
         assert_eq!(again.action, Action::Unchanged);
         let next = Case::new("1.10.0", "1.10.0").after(&feed).run().unwrap().0;
         assert_eq!(next.action, Action::Update);
         assert_eq!(next.feed_version.as_deref(), Some("1.9.0"));
+    }
+
+    #[test]
+    fn announces_the_release_asset_unless_the_site_must_serve_it() {
+        const RELEASE: &str =
+            "https://github.com/owner/demo/releases/download/v1.0.0/demo-v1.0.0.app.zip";
+        const SITE: &str = "https://updates.example.org/demo/demo-v1.0.0.app.zip";
+        let (public, public_feed) = Case::new("1.0.0", "1").run().unwrap();
+        assert_eq!(public.archive_url, RELEASE);
+        assert!(public_feed.contains(&format!(r#"url="{RELEASE}" length="3""#)));
+        let (private, private_feed) = Case::new("1.0.0", "1").on_the_site().run().unwrap();
+        assert_eq!(private.archive_url, SITE);
+        assert!(private_feed.contains(&format!(r#"url="{SITE}" length="3""#)));
+
+        // The same version may move, in both directions, but nothing else.
+        for (case, feed) in [
+            (Case::new("1.0.0", "1"), &private_feed),
+            (Case::new("1.0.0", "1").on_the_site(), &public_feed),
+        ] {
+            assert_eq!(case.after(feed).run().unwrap().0.action, Action::Update);
+        }
+        Case::new("1.0.0", "2")
+            .after(&private_feed)
+            .refused("different 1.0.0");
+        let foreign = private_feed.replace("updates.example.org/demo/demo", "example.net/demo");
+        Case::new("1.0.0", "1")
+            .after(&foreign)
+            .refused("different 1.0.0");
     }
 
     #[test]

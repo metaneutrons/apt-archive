@@ -40,6 +40,13 @@ row=$("$tool" sparkle-project --channel "$channel" --project "$project" --tag "$
 IFS=$'\t' read -r source_repo workflow source_ref archive app base_url bucket account_id <<< "$row"
 
 mkdir -p "$output"
+# Everybody can download the assets of a public repository, so its archive is
+# not copied. Anything but a clear answer ends the run.
+case "$(gh api "repos/$source_repo" --jq .private)" in
+  false) hosting=release ;;
+  true)  hosting=site ;;
+  *) fail "cannot tell whether $source_repo is public" ;;
+esac
 gh release view "$tag" -R "$source_repo" \
   --json tagName,isDraft,isPrerelease,assets > "$output/release.json" \
   || fail "cannot read release $tag of $source_repo"
@@ -74,7 +81,7 @@ case "$status" in
 esac
 
 "$tool" sparkle-check --channel "$channel" --project "$project" --tag "$tag" \
-  --archive "$output/archive.zip" --signature "$output/archive.edsig" \
+  --archive "$output/archive.zip" --signature "$output/archive.edsig" --hosting "$hosting" \
   --info "$output/Info.plist" --current-feed "$output/current.xml" \
   --feed "$output/appcast.xml" < "$output/release.json" > "$output/verdict.json" \
   || fail 'the update was refused'
@@ -86,10 +93,10 @@ diff -u --label public --label released "$current" "$output/appcast.xml" > "$out
 if [[ "$(jq -r .action "$output/verdict.json")" != unchanged ]]; then
   mkdir "$output/change"
   cp "$output/archive.zip" "$output/appcast.xml" "$output/change/"
-  jq -n --arg source_repo "$source_repo" --arg base "$base" --arg base_url "$base_url" --arg bucket "$bucket" \
-    --arg account_id "$account_id" --slurpfile verdict "$output/verdict.json" \
-    '{$source_repo, $base, $base_url, $bucket, $account_id}
-     + ($verdict[0] | {project, tag, version, archive, sha256, feed_sha256})' \
+  jq -n --arg base "$base" --arg base_url "$base_url" --arg bucket "$bucket" \
+    --arg account_id "$account_id" --arg hosting "$hosting" --slurpfile verdict "$output/verdict.json" \
+    '{$base, $base_url, $bucket, $account_id, $hosting}
+     + ($verdict[0] | {project, tag, version, archive, archive_url, sha256, feed_sha256})' \
     > "$output/change/plan.json"
 fi
 
