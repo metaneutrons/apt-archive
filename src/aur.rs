@@ -69,7 +69,8 @@ pub struct Files<'a> {
 
 static PKGREL: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[1-9][0-9]{0,3}$"));
 
-static ASSET: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:[a-z0-9][a-z0-9-]*\.)?PKGBUILD$"));
+static ASSET: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^(?:[a-z0-9][a-z0-9-]*\.)?PKGBUILD(?:\.[a-z0-9][a-z0-9-]*)?$"));
 
 static ADDRESS: LazyLock<Regex> = LazyLock::new(|| pattern(r#"[A-Za-z0-9+.-]*://[^\s"'<>()]*"#));
 
