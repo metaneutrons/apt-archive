@@ -57,3 +57,42 @@ formula = "devknx"
 archives = 3
 # The macOS app, published in the same pull request as the formula.
 cask = "devknx-app"
+
+[[projects]]
+name = "png2lvgl"
+source_repo = "metaneutrons/png2lvgl"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+formula = "png2lvgl"
+# macOS only; Linux has APT and the AUR.
+archives = 2
+
+[[projects]]
+name = "pfs3"
+source_repo = "metaneutrons/pfs3"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+formula = "pfs3"
+archives = 4
+
+[[projects]]
+name = "freebasic-ng"
+source_repo = "metaneutrons/freebasic-ng"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+formula = "freebasic-ng"
+# macOS only; Linux has APT and the AUR.
+archives = 2
+
+[[projects]]
+name = "aros-tools"
+source_repo = "metaneutrons/aros-tools"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+formula = "aros-tools"
+# macOS on ARM only.
+archives = 3

@@ -1,0 +1,46 @@
+name: Request a publication
+description: >-
+  Asks release-hub to publish one channel of a finished stable release and waits
+  for the result. The hub reads the public result back before its run succeeds.
+
+inputs:
+  channel:
+    description: apt, homebrew, aur or sparkle
+    required: true
+  project:
+    description: Project name in the hub's manifest for this channel
+    required: true
+  tag:
+    description: Published stable release tag
+    required: true
+  domain:
+    description: Archive domain, for apt only
+    default: metaneutrons.cc
+  client-id:
+    description: Client ID of the App that may start the hub's workflows
+    required: true
+  private-key:
+    description: Private key of that App
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      id: token
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: metaneutrons
+        repositories: release-hub
+        permission-actions: write
+    - shell: bash
+      env:
+        DISPATCH_TOKEN: ${{ steps.token.outputs.token }}
+        # Watching can outlast the hour the App token lives. The runs are public.
+        GH_TOKEN: ${{ github.token }}
+        CHANNEL: ${{ inputs.channel }}
+        PROJECT: ${{ inputs.project }}
+        TAG: ${{ inputs.tag }}
+        DOMAIN: ${{ inputs.domain }}
+      run: '"$GITHUB_ACTION_PATH/request.sh"'

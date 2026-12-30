@@ -218,6 +218,41 @@ exists only in the environment `release-sparkle`. Receipts are kept under
 `receipts/sparkle/<project>/`; from the upload on, a failed run counts as
 `unverified`. A failed run is repeated with the same command.
 
+## Requests from projects
+
+The action in `request/` starts one publication and waits for exactly the run it
+started. That run already reads the public result back, so the project needs no
+check of its own. It takes a published stable release, so it belongs after the
+promotion:
+
+```yaml
+publish:
+  needs: [metadata, promote]
+  if: ${{ !cancelled() && needs.promote.result == 'success' }}
+  runs-on: ubuntu-24.04
+  timeout-minutes: 120
+  environment: release
+  strategy:
+    fail-fast: false
+    matrix:
+      include:
+        - { channel: apt, project: demo }
+        - { channel: homebrew, project: demo }
+        - { channel: aur, project: demo }
+        - { channel: aur, project: demo-bin }
+  steps:
+    - uses: metaneutrons/release-hub/request@<commit>
+      with:
+        channel: ${{ matrix.channel }}
+        project: ${{ matrix.project }}
+        tag: ${{ needs.metadata.outputs.tag }}
+        client-id: ${{ vars.ARCHIVE_DISPATCH_CLIENT_ID }}
+        private-key: ${{ secrets.ARCHIVE_DISPATCH_PRIVATE_KEY }}
+```
+
+A failed channel is repeated with `Re-run failed jobs`. It never touches the
+other channels or the release.
+
 ## Local acceptance
 
 ```bash

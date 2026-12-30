@@ -57,3 +57,66 @@ tag_prefix = "v"
 package = "devknx-bin"
 pkgbuild = "devknx-bin.PKGBUILD"
 archives = 2
+
+[[projects]]
+name = "png2lvgl"
+source_repo = "metaneutrons/png2lvgl"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+package = "png2lvgl"
+source_archive = true
+archives = 1
+
+[[projects]]
+name = "pfs3"
+source_repo = "metaneutrons/pfs3"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+package = "pfs3"
+pkgbuild = "PKGBUILD.pfs3"
+source_archive = true
+archives = 1
+
+[[projects]]
+name = "pfs3-fuse"
+source_repo = "metaneutrons/pfs3"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+package = "pfs3-fuse"
+pkgbuild = "PKGBUILD.pfs3-fuse"
+source_archive = true
+archives = 1
+
+[[projects]]
+name = "freebasic-ng"
+source_repo = "metaneutrons/freebasic-ng"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+package = "freebasic-ng"
+pkgbuild = "PKGBUILD.freebasic-ng"
+# Compiles the released source archive.
+archives = 1
+
+[[projects]]
+name = "freebasic-ng-bin"
+source_repo = "metaneutrons/freebasic-ng"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+package = "freebasic-ng-bin"
+pkgbuild = "PKGBUILD.freebasic-ng-bin"
+# One per architecture, and the released source for the licence.
+archives = 3
+
+[[projects]]
+name = "aros-tools"
+source_repo = "metaneutrons/aros-tools"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+package = "aros-tools-bin"
+archives = 2
