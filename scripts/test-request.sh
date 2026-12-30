@@ -33,6 +33,10 @@ called 'workflows/publish.yml/dispatches'
 called 'inputs[domain]=example.org'
 ! grep -Fq 'inputs[tag]' "$work/calls" || die 'the archive takes no tag'
 
+request crates 'completed success' || die 'a successful check was refused'
+called 'workflows/check-crates.yml/dispatches'
+called 'inputs[tag]=v1.0.0'
+
 if request aur 'completed failure'; then die 'a failed run counted as published'; fi
 if request aur 'completed skipped'; then die 'a skipped run counted as published'; fi
 if request aur; then die 'an unreadable run counted as published'; fi
