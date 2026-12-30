@@ -37,7 +37,7 @@ channel="$root/channels/registry.toml"
 # Validates project and tag before either reaches gh.
 row=$("$tool" registry-project --channel "$channel" --project "$project" --tag "$tag") \
   || fail 'the request does not match the channel manifest'
-IFS=$'\t' read -r source_repo workflow source_ref version archive base_url bucket account_id crates <<< "$row"
+IFS=$'\t' read -r source_repo workflow source_ref version archive base_url bucket account_id <<< "$row"
 
 mkdir -p "$output/released" "$output/served" "$output/index"
 gh release view "$tag" -R "$source_repo" \
@@ -57,10 +57,15 @@ gh attestation verify "$output/archive.tar" --repo "$source_repo" \
   --source-digest "$commit" --deny-self-hosted-runners >/dev/null \
   || fail "the attestation of $archive does not match $tag"
 
-# Only the declared members are read, each into a name chosen here.
-expected=$({ echo index.jsonl; for crate in $crates; do echo "${crate%%=*}-$version.crate"; done; } | LC_ALL=C sort)
+# The tool accepts no name outside the project's namespace. Only the members that
+# follow from the names are read, each into a name chosen here.
+tar -xOf "$output/archive.tar" index.jsonl > "$output/released/index.jsonl" \
+  || fail "$archive holds no index.jsonl"
+crates=$("$tool" registry-crates --channel "$channel" --project "$project" \
+  --index "$output/released/index.jsonl") || fail 'index.jsonl was refused'
+expected=$({ echo index.html; echo index.jsonl; for crate in $crates; do echo "${crate%%=*}-$version.crate"; done; } | LC_ALL=C sort)
 [[ "$(tar -tf "$output/archive.tar" | LC_ALL=C sort)" == "$expected" ]] \
-  || fail "$archive does not hold exactly the declared crates and index.jsonl"
+  || fail "$archive does not hold exactly its crates, index.jsonl and index.html"
 for member in $expected; do
   tar -xOf "$output/archive.tar" "$member" > "$output/released/$member" || fail "cannot read $member"
 done
@@ -77,6 +82,7 @@ get() {
     *) fail "$1 answers HTTP $status" ;;
   esac
 }
+get "$base_url/index.html" "$output/served/index.html"
 : > "$output/index.diff"
 for crate in $crates; do
   name=${crate%%=*}
@@ -94,12 +100,16 @@ for crate in $crates; do
   diff -u --label "public $name" --label "released $name" "$current" "$output/index/$name.index" \
     >> "$output/index.diff" || true
 done
+current="$output/served/index.html"
+[[ -f "$current" ]] || current=/dev/null
+diff -u --label 'public page' --label 'released page' "$current" "$output/released/index.html" \
+  >> "$output/index.diff" || true
 
 if [[ "$(jq -r .action "$output/verdict.json")" != unchanged ]]; then
   mkdir "$output/change"
-  cp "$output"/released/*.crate "$output"/index/*.index "$output/change/"
+  cp "$output"/released/*.crate "$output"/index/*.index "$output/released/index.html" "$output/change/"
   jq --arg base_url "$base_url" --arg bucket "$bucket" --arg account_id "$account_id" \
-    '{project, tag, version, crates, $base_url, $bucket, $account_id}' \
+    '{project, tag, version, crates, page, $base_url, $bucket, $account_id}' \
     "$output/verdict.json" > "$output/change/plan.json"
 fi
 

@@ -34,12 +34,30 @@ while read -r name path crate_sha index_sha base; do
   [[ "$(sha "$change/$name-$version.crate")" == "$crate_sha" ]] || fail "the archive of $name is not the checked file"
   [[ "$(sha "$change/$name.index")" == "$index_sha" ]] || fail "the index of $name is not the checked file"
 done <<< "$rows"
+page_sha=$(jq -er '.page.sha256 | strings' "$change/plan.json") || fail 'plan.json lacks the page'
+page_base=$(jq -r '.page.base' "$change/plan.json")
+[[ "$(sha "$change/index.html")" == "$page_sha" ]] || fail 'the page is not the checked file'
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 # shellcheck source=scripts/r2.sh
 . "$(dirname -- "$0")/r2.sh"
 [[ "$step" == verify ]] || r2_credential
+
+# replace <key> <file> <checked base digest> <content type>: only if the object
+# is still the one the check saw. Fails if it already is the file.
+replace() {
+  local etag now='' condition=(--if-none-match '*')
+  # Callers test the result, so `set -e` does not apply in here.
+  etag=$(fetch "$1" "$work/current" < /dev/null) || exit 1
+  if [[ -n "$etag" ]]; then
+    ! cmp -s "$work/current" "$2" || return 1
+    now=$(sha "$work/current"); condition=(--if-match "$etag")
+  fi
+  [[ "$now" == "$3" ]] || fail "$1 changed since the check; run it again"
+  r2 put-object --bucket "$bucket" --key "$1" --body "$2" --content-type "$4" \
+    --cache-control 'public, max-age=60' "${condition[@]}" >/dev/null < /dev/null || fail "cannot upload $1"
+}
 
 case "$step" in
   preflight)
@@ -66,19 +84,16 @@ case "$step" in
         || fail "the registry does not serve $name $version"
     done <<< "$rows"
     while read -r name path _ _ base; do
-      etag=$(fetch "$path" "$work/index" < /dev/null)
-      if [[ -n "$etag" ]] && cmp -s "$work/index" "$change/$name.index"; then
+      if replace "$path" "$change/$name.index" "$base" 'text/plain; charset=utf-8'; then
+        printf 'announced %s %s\n' "$name" "$version"
+      else
         printf 'the index already announces %s %s\n' "$name" "$version"
-        continue
       fi
-      now=''; condition=(--if-none-match '*')
-      if [[ -n "$etag" ]]; then now=$(sha "$work/index"); condition=(--if-match "$etag"); fi
-      [[ "$now" == "$base" ]] || fail "the index of $name changed since the check; run it again"
-      r2 put-object --bucket "$bucket" --key "$path" --body "$change/$name.index" \
-        --content-type 'text/plain; charset=utf-8' --cache-control 'public, max-age=60' \
-        "${condition[@]}" >/dev/null < /dev/null || fail "cannot upload the index of $name"
-      printf 'announced %s %s\n' "$name" "$version"
     done <<< "$rows"
+    # Last, so the page never names a crate the index does not know.
+    if replace index.html "$change/index.html" "$page_base" 'text/html; charset=utf-8'; then
+      printf 'replaced the page\n'
+    fi
     ;;
   verify)
     while read -r name path _; do
@@ -86,6 +101,7 @@ case "$step" in
       serves "$base_url/crates/$name/$name-$version.crate" "$change/$name-$version.crate" < /dev/null \
         || fail "the registry does not serve $name $version"
     done <<< "$rows"
+    serves "$base_url/index.html" "$change/index.html" || fail 'the registry does not serve the page'
     printf 'Cargo gets exactly the checked files of %s %s\n' "$(field project)" "$version"
     ;;
   *) fail "unknown step: $step" ;;

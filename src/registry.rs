@@ -46,8 +46,8 @@ pub struct Project {
     pub built_from: Source,
     pub tag_prefix: String,
     pub archive: String,
-    /// Every crate the project publishes, dependencies first.
-    pub crates: Vec<String>,
+    /// The project owns the crate of this name and all named `<namespace>-*`.
+    pub namespace: String,
 }
 
 /// One line of a sparse index, as far as it is judged here.
@@ -68,13 +68,29 @@ struct Dependency {
     registry: Option<String>,
 }
 
+impl Dependency {
+    fn target(&self) -> &str {
+        self.package.as_deref().unwrap_or(&self.name)
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Verdict {
     pub project: String,
     pub tag: String,
     pub version: String,
+    /// Dependencies first, so that the index never leads to a missing crate.
     pub crates: Vec<Crate>,
+    pub page: Page,
     pub action: Action,
+}
+
+/// The registry's landing page.
+#[derive(Debug, Serialize)]
+pub struct Page {
+    /// Digest of the public page, empty if there is none.
+    pub base: String,
+    pub sha256: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -106,27 +122,33 @@ impl Channel {
             return Err("AR320 the site has a malformed field".into());
         }
         let mut names = BTreeSet::new();
-        let mut crates = BTreeSet::new();
         for project in &channel.projects {
             if !NAME.is_match(&project.name)
                 || !REPOSITORY.is_match(&project.source_repo)
                 || !WORKFLOW.is_match(&project.release_workflow)
                 || !PREFIX.is_match(&project.tag_prefix)
                 || !ARCHIVE.is_match(&project.archive)
-                || project.crates.is_empty()
-                || !project.crates.iter().all(|name| NAME.is_match(name))
+                || !NAME.is_match(&project.namespace)
             {
                 return Err(format!(
                     "AR320 project {:?} has a malformed field",
                     project.name
                 ));
             }
+            if !names.insert(&project.name) {
+                return Err(format!(
+                    "AR320 project {:?} is declared twice",
+                    project.name
+                ));
+            }
             // A crate belongs to one project, so none can publish another's.
-            if !names.insert(&project.name)
-                || !project.crates.iter().all(|name| crates.insert(name))
+            if channel
+                .projects
+                .iter()
+                .any(|other| other.name != project.name && other.owns(&project.namespace))
             {
                 return Err(format!(
-                    "AR320 project {:?} or one of its crates is declared twice",
+                    "AR320 the namespace of {:?} lies in another project's",
                     project.name
                 ));
             }
@@ -166,6 +188,38 @@ impl Project {
             })
     }
 
+    fn owns(&self, name: &str) -> bool {
+        name.strip_prefix(self.namespace.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    }
+
+    /// The crates `index.jsonl` names, checked before a name becomes a path.
+    pub fn crates(&self, index: &Path) -> Result<Vec<String>> {
+        let text = read_text(index, "AR322")?;
+        let names = self.lines(&text)?.into_keys().collect();
+        Ok(names)
+    }
+
+    fn lines<'a>(&self, text: &'a str) -> Result<BTreeMap<String, (&'a str, Line)>> {
+        let mut lines = BTreeMap::new();
+        for text in text.lines() {
+            let line = parse(text)?;
+            if !NAME.is_match(&line.name) || !self.owns(&line.name) {
+                return Err(format!(
+                    "AR322 {:?} is outside the namespace {}",
+                    line.name, self.namespace
+                ));
+            }
+            if lines.insert(line.name.clone(), (text, line)).is_some() {
+                return Err("AR322 index.jsonl names a crate twice".into());
+            }
+        }
+        if lines.is_empty() {
+            return Err("AR322 index.jsonl names no crate".into());
+        }
+        Ok(lines)
+    }
+
     pub fn archive_name(&self, version: &str) -> String {
         self.archive.replace("{version}", version)
     }
@@ -181,10 +235,9 @@ pub fn index_path(name: &str) -> String {
 }
 
 /// `released` holds the members of the archive, `served` the public
-/// `<crate>.index` and `<crate>.crate` where they exist. The new index of every
+/// `<crate>.index`, `<crate>.crate` and `index.html` where they exist. The new index of every
 /// crate is written to `output` as `<crate>.index`.
 pub fn check(
-    channel: &Channel,
     project: &Project,
     tag: &str,
     release: &Release,
@@ -202,32 +255,38 @@ pub fn check(
             project.archive_name(version)
         ));
     }
-    let known: BTreeSet<&str> = channel
-        .projects
-        .iter()
-        .flat_map(|project| project.crates.iter().map(String::as_str))
-        .collect();
     let text = read_text(&released.join("index.jsonl"), "AR322")?;
-    let mut lines = BTreeMap::new();
-    for text in text.lines() {
-        let line = parse(text)?;
-        if lines.insert(line.name.clone(), (text, line)).is_some() {
-            return Err("AR322 index.jsonl names a crate twice".into());
-        }
-    }
-    if lines.len() != project.crates.len() {
-        return Err("AR322 index.jsonl does not name exactly the declared crates".into());
-    }
-    let mut crates = Vec::new();
-    for name in &project.crates {
-        let (text, line) = lines
-            .get(name)
-            .ok_or_else(|| format!("AR322 index.jsonl lacks {name}"))?;
+    let mut lines = project.lines(&text)?;
+    let known: BTreeSet<String> = lines.keys().cloned().collect();
+    let mut crates: Vec<Crate> = Vec::new();
+    while !lines.is_empty() {
+        let next = lines
+            .iter()
+            .find(|(name, (_, line))| {
+                line.deps.iter().all(|dependency| {
+                    let target = dependency.target();
+                    target == name.as_str() || !lines.contains_key(target)
+                })
+            })
+            .map(|(name, _)| name.clone())
+            .ok_or("AR323 the released crates depend on each other in a circle")?;
+        let (text, line) = lines.remove(&next).ok_or("AR323 a crate disappeared")?;
         crates.push(one(
-            name, version, text, line, &known, released, served, output,
+            &next, version, text, &line, &known, released, served, output,
         )?);
     }
-    let action = if crates.iter().all(|found| found.action == Action::Unchanged) {
+    let public = served.join("index.html");
+    let page = Page {
+        base: if public.exists() {
+            digest_of(&public)?
+        } else {
+            String::new()
+        },
+        sha256: digest_of(&released.join("index.html"))?,
+    };
+    let action = if page.base == page.sha256
+        && crates.iter().all(|found| found.action == Action::Unchanged)
+    {
         Action::Unchanged
     } else if crates.iter().all(|found| found.index_base.is_empty()) {
         Action::Create
@@ -239,6 +298,7 @@ pub fn check(
         tag: tag.into(),
         version: version.into(),
         crates,
+        page,
         action,
     })
 }
@@ -249,7 +309,7 @@ fn one(
     version: &str,
     text: &str,
     line: &Line,
-    known: &BTreeSet<&str>,
+    known: &BTreeSet<String>,
     released: &Path,
     served: &Path,
     output: &Path,
@@ -261,14 +321,14 @@ fn one(
         ));
     }
     for dependency in &line.deps {
-        let target = dependency.package.as_deref().unwrap_or(&dependency.name);
+        let target = dependency.target();
         let resolvable = match &dependency.registry {
             None => known.contains(target),
             Some(registry) => registry == CRATES_IO,
         };
         if !resolvable {
             return Err(format!(
-                "AR323 {name} depends on {target}, which this registry does not lead to"
+                "AR323 {name} depends on {target}, which is neither in this release nor on crates.io"
             ));
         }
     }
@@ -390,7 +450,7 @@ mod tests {
             built_from = "tag"
             tag_prefix = "v"
             archive = "demo-{version}-crates.tar"
-            crates = ["demo-sys", "demo"]
+            namespace = "demo"
             "#,
         )
         .unwrap()
@@ -414,6 +474,7 @@ mod tests {
             };
             fs::write(case.released.path().join("demo-sys-1.1.0.crate"), "sys").unwrap();
             fs::write(case.released.path().join("demo-1.1.0.crate"), "demo").unwrap();
+            fs::write(case.released.path().join("index.html"), "page").unwrap();
             case.lines(&[
                 line("demo-sys", "1.1.0", b"sys", json!([])),
                 line("demo", "1.1.0", b"demo", own("demo-sys")),
@@ -438,7 +499,6 @@ mod tests {
             }))
             .unwrap();
             check(
-                &channel,
                 channel.project("demo")?,
                 "v1.1.0",
                 &release,
@@ -463,6 +523,7 @@ mod tests {
         case.serve("demo.index", &old);
         let verdict = case.judge().unwrap();
         assert_eq!(verdict.action, Action::Update);
+        assert_eq!(verdict.crates[0].name, "demo-sys");
         assert_eq!(verdict.crates[1].index_base, hex(old.as_bytes()));
         let next = fs::read_to_string(case.output.path().join("demo.index")).unwrap();
         assert!(next.starts_with(&old));
@@ -475,6 +536,8 @@ mod tests {
         case.serve("demo.crate", "demo");
         assert_eq!(case.judge().unwrap().action, Action::Update);
         case.serve("demo-sys.crate", "sys");
+        assert_eq!(case.judge().unwrap().action, Action::Update);
+        case.serve("index.html", "page");
         assert_eq!(case.judge().unwrap().action, Action::Unchanged);
     }
 
@@ -509,9 +572,11 @@ mod tests {
         let cases = [
             (line("demo", "1.1.0", b"other", json!([])), "not describe"),
             (line("demo", "1.0.0", b"demo", json!([])), "not describe"),
-            (line("demo", "1.1.0", b"demo", own("serde")), "not lead to"),
-            (line("demo", "1.1.0", b"demo", foreign), "not lead to"),
-            (line("evil", "1.1.0", b"demo", json!([])), "lacks demo"),
+            (line("demo", "1.1.0", b"demo", own("serde")), "neither in"),
+            (line("demo", "1.1.0", b"demo", foreign), "neither in"),
+            (line("evil", "1.1.0", b"demo", json!([])), "outside"),
+            (line("demos", "1.1.0", b"demo", json!([])), "outside"),
+            (line("demo-../x", "1.1.0", b"demo", json!([])), "outside"),
             (sys.clone(), "twice"),
         ];
         for (second, message) in cases {
@@ -520,8 +585,16 @@ mod tests {
             case.refused(message);
         }
         let case = Case::new();
-        case.lines(&[sys]);
-        case.refused("exactly the declared crates");
+        case.lines(&[]);
+        case.refused("names no crate");
+        case.lines(&[
+            line("demo-sys", "1.1.0", b"sys", own("demo")),
+            line("demo", "1.1.0", b"demo", own("demo-sys")),
+        ]);
+        case.refused("in a circle");
+        let case = Case::new();
+        fs::remove_file(case.released.path().join("index.html")).unwrap();
+        case.refused("index.html");
     }
 
     #[test]
@@ -530,6 +603,7 @@ mod tests {
         let channel = Channel::load(&path).unwrap();
         let project = channel.project("ami-rust").unwrap();
         assert_eq!(project.archive_name("0.5.0"), "ami-rust-0.5.0-crates.tar");
+        assert!(project.owns("aros") && project.owns("aros-new") && !project.owns("arosx"));
         assert_eq!(index_path("aros-sys"), "ar/os/aros-sys");
         assert_eq!(index_path("abc"), "3/a/abc");
         assert_eq!(index_path("ab"), "2/ab");

@@ -61,8 +61,11 @@ prepare() {
       --arg sha "$(sha "$work/change/$name-$1.crate")" --arg index "$(sha "$work/change/$name.index")" \
       '. + [{$name, index_path: $path, index_base: $base, sha256: $sha, index_sha256: $index}]' <<< "$list")
   done
-  jq -n --arg version "$1" --argjson crates "$list" --arg account "$(printf 'a%.0s' {1..32})" \
-    '{project: "demo", tag: "v\($version)", $version, $crates, base_url: "https://crates.example.org",
+  printf 'page %s' "$1" > "$work/change/index.html"
+  jq -n --arg version "$1" --argjson crates "$list" --arg base "$(base index.html)" \
+    --arg page "$(sha "$work/change/index.html")" --arg account "$(printf 'a%.0s' {1..32})" \
+    '{project: "demo", tag: "v\($version)", $version, $crates,
+      page: {$base, sha256: $page}, base_url: "https://crates.example.org",
       bucket: "crates", account_id: $account}' > "$work/change/plan.json"
 }
 run() { "$here/publish-registry.sh" "$1" --change-dir "$work/change" > "$work/out" 2>&1; }
@@ -80,10 +83,10 @@ passes crates 'a first upload failed'
 passes index 'a first index failed'
 passes verify 'the published files were not recognised'
 [[ "$(paste -sd' ' "$work/writes")" == \
-  'crates/demo-sys/demo-sys-1.0.0.crate crates/demo/demo-1.0.0.crate de/mo/demo-sys de/mo/demo' ]] \
+  'crates/demo-sys/demo-sys-1.0.0.crate crates/demo/demo-1.0.0.crate de/mo/demo-sys de/mo/demo index.html' ]] \
   || die 'the files were not written in the declared order'
 passes crates 'a repeated upload failed'; passes index 'a repeated index failed'
-[[ "$(writes)" == 4 ]] || die 'a repetition wrote something'
+[[ "$(writes)" == 5 ]] || die 'a repetition wrote something'
 
 # The next version, interrupted between the two index files and then completed.
 prepare 1.1.0
@@ -100,7 +103,23 @@ echo 'line demo 9.9.9' >> "$work/bucket/de/mo/demo"
 refused index 'changed since the check' 'a stale check was published'
 grep -Fq 'line demo 9.9.9' "$work/bucket/de/mo/demo" || die 'a foreign line was lost'
 
+prepare 1.2.1
+passes crates 'an upload before a changed page failed'
+passes index 'an index with its page failed'
+prepare 1.2.2
+passes crates 'an upload before a changed page failed'
+echo edited > "$work/bucket/index.html"
+refused index 'index.html changed since the check' 'a foreign page was replaced'
+[[ "$(cat "$work/bucket/index.html")" == edited ]] || die 'a foreign page was lost'
+refused verify 'does not serve the page' 'another page was accepted'
+
 prepare 1.3.0
+passes crates 'an upload before an unreadable index failed'
+touch "$work/broken"
+before=$(writes)
+refused index 'cannot read de/mo/demo-sys' 'an unreadable index counted as missing'
+[[ "$(writes)" == "$before" ]] || die 'an unreadable index was written'
+rm "$work/broken"
 printf 'other' > "$work/bucket/crates/demo/demo-1.3.0.crate"
 refused crates 'exists with other content' 'a published archive was replaced'
 refused verify 'does not announce' 'an unpublished version was accepted'
@@ -110,6 +129,9 @@ rm "$work/broken"
 R2_ACCESS_KEY_ID='' refused crates 'is not set' 'an upload without a key was attempted'
 echo more >> "$work/change/demo.index"
 refused index 'is not the checked file' 'a file other than the checked one was accepted'
+prepare 1.4.0
+echo more >> "$work/change/index.html"
+refused index 'the page is not the checked file' 'a page other than the checked one was accepted'
 prepare 1.4.0
 jq '.crates[0].index_path = "../demo-sys"' "$work/change/plan.json" > "$work/plan"
 cp "$work/plan" "$work/change/plan.json"
