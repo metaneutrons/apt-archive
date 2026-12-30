@@ -266,6 +266,15 @@ enum Commands {
         #[arg(long)]
         tag: String,
     },
+    /// Prints each crate a released index.jsonl names with its index path.
+    RegistryCrates {
+        #[arg(long)]
+        channel: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        index: PathBuf,
+    },
     /// Compares released crates with their release (stdin) and the registry.
     RegistryCheck {
         #[arg(long)]
@@ -744,7 +753,7 @@ pub fn run() -> Result<()> {
             let project = channel.project(&project)?;
             let version = project.version(&tag)?;
             println!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 project.source_repo,
                 project.release_workflow,
                 project.built_from.git_ref(&tag),
@@ -752,14 +761,18 @@ pub fn run() -> Result<()> {
                 project.archive_name(version),
                 channel.site.base_url,
                 channel.site.bucket,
-                channel.site.account_id,
-                project
-                    .crates
-                    .iter()
-                    .map(|name| format!("{name}={}", registry::index_path(name)))
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                channel.site.account_id
             );
+        }
+        Commands::RegistryCrates {
+            channel,
+            project,
+            index,
+        } => {
+            let channel = registry::Channel::load(&channel)?;
+            for name in channel.project(&project)?.crates(&index)? {
+                println!("{name}={}", registry::index_path(&name));
+            }
         }
         Commands::RegistryCheck {
             channel,
@@ -772,7 +785,6 @@ pub fn run() -> Result<()> {
             let channel = registry::Channel::load(&channel)?;
             let release: channel::Release = read_stdin_json()?;
             let verdict = registry::check(
-                &channel,
                 channel.project(&project)?,
                 &tag,
                 &release,
