@@ -12,6 +12,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
@@ -42,6 +43,8 @@ pub struct Project {
     pub tag_prefix: String,
     pub formula: String,
     pub archives: usize,
+    /// The macOS app, for a project that has one.
+    pub cask: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -52,7 +55,29 @@ pub struct Verdict {
     pub formula: String,
     pub sha256: String,
     pub tap_version: Option<String>,
+    pub cask: Option<CaskVerdict>,
+    /// The answer for formula and cask together.
     pub action: Action,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CaskVerdict {
+    pub name: String,
+    pub sha256: String,
+    pub tap_version: Option<String>,
+    pub action: Action,
+}
+
+/// The released files and the places in the tap they belong to.
+pub struct Files<'a> {
+    pub formula: &'a Path,
+    pub tap_formula: &'a Path,
+    pub cask: Option<(&'a Path, &'a Path)>,
+}
+
+struct Checked {
+    text: String,
+    sha256: String,
 }
 
 static BRANCH: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[a-z0-9][a-z0-9-]*$"));
@@ -60,6 +85,8 @@ static BRANCH: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[a-z0-9][a-z0-9-]*$
 static URL_STATEMENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*url\b"));
 static URL: LazyLock<Regex> = LazyLock::new(|| pattern(r##"^\s*url "([^"#]+)"$"##));
 static SHA_STATEMENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*sha256\b"));
+static VERSION_STATEMENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*version\b"));
+static CASK_VERSION: LazyLock<Regex> = LazyLock::new(|| pattern(r##"^\s*version "([^"#]+)"$"##));
 static SHA: LazyLock<Regex> = LazyLock::new(|| pattern(r#"^\s*sha256 "([0-9a-f]{64})"$"#));
 
 impl Channel {
@@ -79,6 +106,7 @@ impl Channel {
         }
         let mut names = BTreeSet::new();
         let mut formulas = BTreeSet::new();
+        let mut casks = BTreeSet::new();
         for project in &self.projects {
             if !NAME.is_match(&project.name)
                 || !NAME.is_match(&project.formula)
@@ -86,15 +114,25 @@ impl Channel {
                 || !WORKFLOW.is_match(&project.release_workflow)
                 || !PREFIX.is_match(&project.tag_prefix)
                 || project.archives == 0
+                || project
+                    .cask
+                    .as_ref()
+                    .is_some_and(|cask| !NAME.is_match(cask))
             {
                 return Err(format!(
                     "AR200 project {:?} has a malformed field",
                     project.name
                 ));
             }
-            if !names.insert(&project.name) || !formulas.insert(&project.formula) {
+            if !names.insert(&project.name)
+                || !formulas.insert(&project.formula)
+                || project
+                    .cask
+                    .as_ref()
+                    .is_some_and(|cask| !casks.insert(cask))
+            {
                 return Err(format!(
-                    "AR200 project {:?} or its formula is declared twice",
+                    "AR200 project {:?} or its formula or cask is declared twice",
                     project.name
                 ));
             }
@@ -134,9 +172,17 @@ impl Project {
             })
     }
 
+    /// Tag and file name of a release asset of this project.
+    fn asset<'a>(&self, url: &'a str) -> Result<(&'a str, &'a str)> {
+        let base = format!("https://github.com/{}/releases/download/", self.source_repo);
+        url.strip_prefix(&base)
+            .and_then(|rest| rest.split_once('/'))
+            .filter(|(tag, name)| !tag.is_empty() && !name.is_empty() && !name.contains('/'))
+            .ok_or_else(|| format!("AR202 {url} is not a release of this project"))
+    }
+
     /// The archives a formula installs from: file name to SHA-256, all from one tag.
     fn archives(&self, text: &str) -> Result<(String, BTreeMap<String, String>)> {
-        let base = format!("https://github.com/{}/releases/download/", self.source_repo);
         let mut tags = BTreeSet::new();
         let mut archives = BTreeMap::new();
         let mut pending: Option<String> = None;
@@ -145,13 +191,7 @@ impl Project {
                 let url = URL
                     .captures(line)
                     .ok_or_else(|| format!("AR202 unreadable url statement: {line:?}"))?;
-                let (tag, name) = url[1]
-                    .strip_prefix(&base)
-                    .and_then(|rest| rest.split_once('/'))
-                    .filter(|(tag, name)| {
-                        !tag.is_empty() && !name.is_empty() && !name.contains('/')
-                    })
-                    .ok_or_else(|| format!("AR202 {} is not a release of this project", &url[1]))?;
+                let (tag, name) = self.asset(&url[1])?;
                 if let Some(name) = pending.replace(name.to_string()) {
                     return Err(format!("AR202 {name} carries no sha256"));
                 }
@@ -179,82 +219,181 @@ impl Project {
         }
         Ok((tags.pop_first().expect("exactly one tag"), archives))
     }
+
+    fn formula(&self, tag: &str, digests: &BTreeMap<&str, &str>, path: &Path) -> Result<Checked> {
+        let checked = released(path, &format!("{}.rb", self.formula), digests)?;
+        let class = format!("class {} < Formula", class_name(&self.formula));
+        if opening(&checked.text) != Some(class.as_str()) {
+            return Err(format!("AR202 the formula does not start with {class:?}"));
+        }
+        let (named_tag, archives) = self.archives(&checked.text)?;
+        if named_tag != tag {
+            return Err(format!("AR202 the formula of {tag} installs {named_tag}"));
+        }
+        if archives.len() != self.archives {
+            return Err(format!(
+                "AR202 the formula names {} archives, expected {}",
+                archives.len(),
+                self.archives
+            ));
+        }
+        for (name, sha) in &archives {
+            if digests.get(name.as_str()) != Some(&sha.as_str()) {
+                return Err(format!(
+                    "AR202 the sha256 of {name} is not the released one"
+                ));
+            }
+        }
+        Ok(checked)
+    }
+
+    /// Tag, file name and SHA-256 of the one archive a cask installs. The
+    /// version it states has to be the one of the tag.
+    fn app(&self, text: &str) -> Result<(String, String, String)> {
+        let one = |statement: &Regex, value: &Regex, what: &str| {
+            let mut found = text.lines().filter(|line| statement.is_match(line));
+            match (found.next(), found.next()) {
+                (Some(line), None) => value
+                    .captures(line)
+                    .map(|captures| captures[1].to_string())
+                    .ok_or_else(|| format!("AR202 unreadable {what} statement: {line:?}")),
+                _ => Err(format!("AR202 the cask does not state exactly one {what}")),
+            }
+        };
+        let version = one(&VERSION_STATEMENT, &CASK_VERSION, "version")?;
+        let sha = one(&SHA_STATEMENT, &SHA, "sha256")?;
+        let url = one(&URL_STATEMENT, &URL, "url")?;
+        let (tag, name) = self.asset(&url)?;
+        if self.version(tag)? != version {
+            return Err(format!("AR202 the cask says {version}, but installs {tag}"));
+        }
+        Ok((tag.to_string(), name.to_string(), sha))
+    }
+
+    fn cask(
+        &self,
+        name: &str,
+        tag: &str,
+        digests: &BTreeMap<&str, &str>,
+        path: &Path,
+    ) -> Result<Checked> {
+        let checked = released(path, &format!("{name}.rb"), digests)?;
+        let start = format!("cask \"{name}\" do");
+        if opening(&checked.text) != Some(start.as_str()) {
+            return Err(format!("AR202 the cask does not start with {start:?}"));
+        }
+        let (named_tag, archive, sha) = self.app(&checked.text)?;
+        if named_tag != tag {
+            return Err(format!("AR202 the cask of {tag} installs {named_tag}"));
+        }
+        if digests.get(archive.as_str()) != Some(&sha.as_str()) {
+            return Err(format!(
+                "AR202 the sha256 of {archive} is not the released one"
+            ));
+        }
+        Ok(checked)
+    }
 }
 
-/// Compares the released formula with its release and with what the tap carries.
+/// The released file, provided that it is the one GitHub measured.
+fn released(path: &Path, asset: &str, digests: &BTreeMap<&str, &str>) -> Result<Checked> {
+    let text = read_text(path, "AR202")?;
+    let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+    if digests.get(asset) != Some(&sha256.as_str()) {
+        return Err(format!("AR202 {asset} differs from the release asset"));
+    }
+    Ok(Checked { text, sha256 })
+}
+
+/// The first line that is neither blank nor a comment.
+fn opening(text: &str) -> Option<&str> {
+    text.lines()
+        .find(|line| !line.trim().is_empty() && !line.starts_with('#'))
+}
+
+/// Compares the released definitions with their release and with the tap.
 pub fn check(
     project: &Project,
     tag: &str,
     release: &Release,
-    formula: &Path,
-    tap_formula: &Path,
+    files: &Files<'_>,
 ) -> Result<Verdict> {
     let version = project.version(tag)?;
     let digests = release.digests(tag)?;
 
-    let text = read_text(formula, "AR202")?;
-    let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
-    let asset = format!("{}.rb", project.formula);
-    if digests.get(asset.as_str()) != Some(&sha256.as_str()) {
-        return Err(format!("AR202 {asset} differs from the release asset"));
-    }
-    let class = format!("class {} < Formula", class_name(&project.formula));
-    if text.lines().next() != Some(class.as_str()) {
-        return Err(format!("AR202 the formula does not start with {class:?}"));
-    }
-    let (named_tag, archives) = project.archives(&text)?;
-    if named_tag != tag {
-        return Err(format!("AR202 the formula of {tag} installs {named_tag}"));
-    }
-    if archives.len() != project.archives {
-        return Err(format!(
-            "AR202 the formula names {} archives, expected {}",
-            archives.len(),
-            project.archives
-        ));
-    }
-    for (name, sha) in &archives {
-        if digests.get(name.as_str()) != Some(&sha.as_str()) {
-            return Err(format!(
-                "AR202 the sha256 of {name} is not the released one"
-            ));
+    let formula = project.formula(tag, &digests, files.formula)?;
+    let (formula_action, tap_version) = compare(
+        version,
+        "formula",
+        &formula.text,
+        files.tap_formula,
+        |text| {
+            project
+                .version(&project.archives(text)?.0)
+                .map(str::to_string)
+        },
+    )?;
+    let cask = match (&project.cask, &files.cask) {
+        (None, None) => None,
+        (Some(name), Some((released, in_tap))) => {
+            let cask = project.cask(name, tag, &digests, released)?;
+            let (action, tap_version) = compare(version, "cask", &cask.text, in_tap, |text| {
+                project.version(&project.app(text)?.0).map(str::to_string)
+            })?;
+            Some(CaskVerdict {
+                name: name.clone(),
+                sha256: cask.sha256,
+                tap_version,
+                action,
+            })
         }
-    }
-
-    let (action, tap_version) = if fs::symlink_metadata(tap_formula).is_err() {
-        (Action::Create, None)
-    } else {
-        let current = read_text(tap_formula, "AR203")?;
-        let (current_tag, _) = project.archives(&current)?;
-        let current_version = project.version(&current_tag)?;
-        let action = if current == text {
-            Action::Unchanged
-        } else {
-            match order(version).cmp(&order(current_version)) {
-                std::cmp::Ordering::Greater => Action::Update,
-                std::cmp::Ordering::Equal => {
-                    return Err(format!(
-                        "AR203 the tap carries a different formula for {version}"
-                    ));
-                }
-                std::cmp::Ordering::Less => {
-                    return Err(format!(
-                        "AR203 {version} is older than {current_version} in the tap"
-                    ));
-                }
-            }
-        };
-        (action, Some(current_version.to_string()))
+        _ => return Err("AR202 the cask is declared, but not given, or the reverse".into()),
+    };
+    // One pull request carries both, so there is one answer for both.
+    let action = match cask.as_ref().map(|cask| cask.action) {
+        Some(action) if action != formula_action => Action::Update,
+        _ => formula_action,
     };
     Ok(Verdict {
         project: project.name.clone(),
         tag: tag.to_string(),
         version: version.to_string(),
         formula: project.formula.clone(),
-        sha256,
+        sha256: formula.sha256,
         tap_version,
+        cask,
         action,
     })
+}
+
+/// What the tap would have to change for this file, and what it carries now.
+fn compare(
+    version: &str,
+    kind: &str,
+    text: &str,
+    in_tap: &Path,
+    version_of: impl Fn(&str) -> Result<String>,
+) -> Result<(Action, Option<String>)> {
+    if fs::symlink_metadata(in_tap).is_err() {
+        return Ok((Action::Create, None));
+    }
+    let current = read_text(in_tap, "AR203")?;
+    let current_version = version_of(&current)?;
+    let action = match order(version).cmp(&order(&current_version)) {
+        _ if current == text => Action::Unchanged,
+        Ordering::Greater => Action::Update,
+        Ordering::Equal => {
+            return Err(format!(
+                "AR203 the tap carries a different {kind} for {version}"
+            ));
+        }
+        Ordering::Less => {
+            return Err(format!(
+                "AR203 {version} is older than {current_version} in the tap"
+            ));
+        }
+    };
+    Ok((action, Some(current_version)))
 }
 
 /// Homebrew derives the class from the file name: `ugos-cli` is `UgosCli`.
@@ -286,6 +425,7 @@ mod tests {
             tag_prefix: "v".into(),
             formula: "demo-cli".into(),
             archives: 2,
+            cask: None,
         }
     }
 
@@ -330,9 +470,130 @@ mod tests {
             &project(),
             &format!("v{version}"),
             release,
-            &candidate,
-            &current,
+            &Files {
+                formula: &candidate,
+                tap_formula: &current,
+                cask: None,
+            },
         )
+    }
+
+    fn cask(version: &str, sha: char) -> String {
+        format!(
+            "# Generated.\ncask \"demo-app\" do\n  version \"{version}\"\n  sha256 \"{}\"\n\n  \
+             url \"https://github.com/owner/demo-cli/releases/download/v{version}/app.zip\"\n  \
+             name \"demo\"\n  app \"demo.app\"\nend\n",
+            sha.to_string().repeat(64)
+        )
+    }
+
+    /// Checks 1.1.0 with the given cask; the tap carries the two older files.
+    fn run_cask(text: &str, tap_formula: Option<&str>, tap_cask: Option<&str>) -> Result<Verdict> {
+        let mut project = project();
+        project.cask = Some("demo-app".into());
+        let formula = formula("1.1.0", 'b');
+        let mut release = release("1.1.0", &formula);
+        for (name, digest) in [
+            ("app.zip", "d".repeat(64)),
+            ("demo-app.rb", format!("{:x}", Sha256::digest(text))),
+        ] {
+            release.assets.push(Asset {
+                name: name.into(),
+                digest: Some(format!("sha256:{digest}")),
+            });
+        }
+        let folder = TempDir::new().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        fs::write(path("formula"), &formula).unwrap();
+        fs::write(path("cask"), text).unwrap();
+        for (name, text) in [("tap-formula", tap_formula), ("tap-cask", tap_cask)] {
+            if let Some(text) = text {
+                fs::write(path(name), text).unwrap();
+            }
+        }
+        check(
+            &project,
+            "v1.1.0",
+            &release,
+            &Files {
+                formula: &path("formula"),
+                tap_formula: &path("tap-formula"),
+                cask: Some((&path("cask"), &path("tap-cask"))),
+            },
+        )
+    }
+
+    #[test]
+    fn answers_for_formula_and_cask_together() {
+        let (new, old) = (cask("1.1.0", 'd'), cask("1.0.0", 'e'));
+        let (new_formula, old_formula) = (formula("1.1.0", 'b'), formula("1.0.0", 'c'));
+        let action = |formula: Option<&str>, cask: Option<&str>| {
+            run_cask(&new, formula, cask).unwrap().action
+        };
+        assert_eq!(action(None, None), Action::Create);
+        assert_eq!(action(Some(&new_formula), Some(&new)), Action::Unchanged);
+        // A half finished tap is completed, whichever half is missing.
+        assert_eq!(action(Some(&new_formula), Some(&old)), Action::Update);
+        assert_eq!(action(Some(&old_formula), Some(&new)), Action::Update);
+        assert_eq!(action(Some(&new_formula), None), Action::Update);
+        let verdict = run_cask(&new, Some(&old_formula), Some(&old)).unwrap();
+        assert_eq!(verdict.action, Action::Update);
+        let cask = verdict.cask.unwrap();
+        assert_eq!(cask.tap_version.as_deref(), Some("1.0.0"));
+        assert_eq!(cask.sha256, format!("{:x}", Sha256::digest(&new)));
+    }
+
+    #[test]
+    fn refuses_a_cask_that_does_not_match_release_or_tap() {
+        let good = cask("1.1.0", 'd');
+        let of = |text: &str| run_cask(text, None, None);
+        refused(of(&cask("1.1.0", 'e')), "AR202", "not the released one");
+        refused(of(&cask("1.0.0", 'd')), "AR202", "installs v1.0.0");
+        refused(
+            of(&good.replace("version \"1.1.0\"", "version \"1.2.0\"")),
+            "AR202",
+            "says 1.2.0",
+        );
+        refused(
+            of(&good.replace("github.com/owner", "github.com/other")),
+            "AR202",
+            "not a release of this project",
+        );
+        refused(
+            of(&good.replace("v1.1.0/", "v#{version}/")),
+            "AR202",
+            "unreadable url",
+        );
+        refused(
+            of(&good.replace("sha256 \"", "sha256 arm: \"")),
+            "AR202",
+            "unreadable sha256",
+        );
+        refused(
+            of(&good.replace("  name", "  url \"https://elsewhere\"\n  name")),
+            "AR202",
+            "exactly one url",
+        );
+        refused(
+            of(&good.replace("demo-app", "other")),
+            "AR202",
+            "start with",
+        );
+        let tap = |text: &str| run_cask(&good, None, Some(text));
+        refused(tap(&cask("1.2.0", 'e')), "AR203", "older");
+        refused(tap(&cask("1.1.0", 'e')), "AR203", "different cask");
+    }
+
+    #[test]
+    fn accepts_comments_before_the_class() {
+        let text = format!("# typed: strict\n\n# Generated.\n{}", formula("1.0.0", 'b'));
+        assert!(run("1.0.0", &text, &release("1.0.0", &text), None).is_ok());
+        let code = format!("system \"x\"\n{}", formula("1.0.0", 'b'));
+        refused(
+            run("1.0.0", &code, &release("1.0.0", &code), None),
+            "AR202",
+            "start with",
+        );
     }
 
     fn refused(result: Result<Verdict>, code: &str, reason: &str) {

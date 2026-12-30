@@ -5,7 +5,7 @@
 #   check-homebrew.sh --project <name> --tag <tag> --output-dir <new directory>
 #
 # It needs a GH_TOKEN with public read access and no publication credential.
-# The formula is compared, never evaluated. Afterwards the directory holds the
+# Formula and cask are compared, never evaluated. Afterwards the directory holds the
 # verdict, the exact difference to the tap and, for a change, change/ with all
 # that publish-homebrew.sh needs.
 set -euo pipefail
@@ -37,36 +37,50 @@ channel="$root/channels/homebrew.toml"
 # Validates project and tag before either reaches gh or git.
 row=$("$tool" homebrew-project --channel "$channel" --project "$project" --tag "$tag") \
   || fail 'the request does not match the channel manifest'
-IFS=$'\t' read -r source_repo workflow source_ref formula tap branch <<< "$row"
+IFS=$'\t' read -r source_repo workflow source_ref formula cask tap branch <<< "$row"
 
 mkdir -p "$output"
 gh release view "$tag" -R "$source_repo" \
   --json tagName,isDraft,isPrerelease,assets > "$output/release.json" \
   || fail "cannot read release $tag of $source_repo"
-gh release download "$tag" -R "$source_repo" --pattern "$formula.rb" \
-  --output "$output/formula.rb" || fail "$tag carries no $formula.rb"
-
 # An annotated tag resolves to a tag object; the commits endpoint peels it.
 commit=$(gh api "repos/$source_repo/commits/refs/tags/$tag" --jq .sha) \
   || fail "cannot resolve $tag"
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "$tag does not resolve to a commit"
 
-# The anchor of trust: this file was built by this workflow, on a hosted
+# The places in the tap; the release assets carry the same file names.
+paths=("Formula/$formula.rb")
+if [[ "$cask" != - ]]; then paths+=("Casks/$cask.rb"); fi
+
+# The anchor of trust: these files were built by this workflow, on a hosted
 # runner, from the commit the tag names today.
-gh attestation verify "$output/formula.rb" --repo "$source_repo" \
-  --signer-workflow "$source_repo/$workflow" --source-ref "$source_ref" \
-  --source-digest "$commit" --deny-self-hosted-runners >/dev/null \
-  || fail "the attestation of $formula.rb does not match $tag"
+for path in "${paths[@]}"; do
+  asset=${path##*/}
+  mkdir -p "$output/new/${path%/*}"
+  gh release download "$tag" -R "$source_repo" --pattern "$asset" \
+    --output "$output/new/$path" || fail "$tag carries no $asset"
+  gh attestation verify "$output/new/$path" --repo "$source_repo" \
+    --signer-workflow "$source_repo/$workflow" --source-ref "$source_ref" \
+    --source-digest "$commit" --deny-self-hosted-runners >/dev/null \
+    || fail "the attestation of $asset does not match $tag"
+done
 
 git clone --quiet --depth 1 --branch "$branch" "https://github.com/$tap.git" "$output/tap" \
   || fail "cannot read $tap"
-target="$output/tap/Formula/$formula.rb"
+cask_args=()
+if [[ "$cask" != - ]]; then
+  cask_args=(--cask "$output/new/Casks/$cask.rb" --tap-cask "$output/tap/Casks/$cask.rb")
+fi
 "$tool" homebrew-check --channel "$channel" --project "$project" --tag "$tag" \
-  --formula "$output/formula.rb" --tap-formula "$target" \
-  < "$output/release.json" > "$output/verdict.json" || fail 'the formula was refused'
+  --formula "$output/new/Formula/$formula.rb" --tap-formula "$output/tap/Formula/$formula.rb" \
+  ${cask_args[@]+"${cask_args[@]}"} \
+  < "$output/release.json" > "$output/verdict.json" || fail 'the release was refused'
 
 # The tap requires its README to be generated from the formulas.
-install -m 0644 "$output/formula.rb" "$target"
+for path in "${paths[@]}"; do
+  mkdir -p "$output/tap/${path%/*}"
+  install -m 0644 "$output/new/$path" "$output/tap/$path"
+done
 (cd "$output/tap" && scripts/generate-readme.sh README.md) \
   || fail 'the tap cannot generate its README'
 base=$(git -C "$output/tap" rev-parse HEAD)
@@ -76,20 +90,21 @@ git -C "$output/tap" diff --cached > "$output/tap.diff"
 
 action=$(jq -r .action "$output/verdict.json")
 if [[ "$action" == unchanged ]]; then
-  [[ ! -s "$output/changed" ]] || fail 'the formula is unchanged, but the tap would change'
+  [[ ! -s "$output/changed" ]] || fail 'nothing is new, but the tap would change'
 else
-  # Nothing but the formula and the generated README may ever change.
-  while IFS= read -r path; do
-    [[ "$path" == "Formula/$formula.rb" || "$path" == README.md ]] \
-      || fail "unexpected change to $path"
+  # Nothing but these files and the generated README may ever change.
+  while IFS= read -r changed; do
+    [[ "$changed" == README.md ]] || grep -Fxq -- "$changed" <(printf '%s\n' "${paths[@]}") \
+      || fail "unexpected change to $changed"
   done < "$output/changed"
-  grep -Fxq "Formula/$formula.rb" "$output/changed" || fail 'the formula would not change'
-  mkdir "$output/change"
-  cp "$target" "$output/change/formula.rb"
+  grep -vFxq README.md "$output/changed" || fail 'neither formula nor cask would change'
+  cp -R "$output/new" "$output/change"
   cp "$output/tap/README.md" "$output/change/README.md"
   jq -n --arg tap "$tap" --arg branch "$branch" --arg base "$base" \
     --arg source_repo "$source_repo" --slurpfile verdict "$output/verdict.json" \
-    '{$tap, $branch, $base, $source_repo} + ($verdict[0] | {project, tag, version, formula, sha256})' \
+    '{$tap, $branch, $base, $source_repo} + ($verdict[0] | {project, tag, version,
+      files: ([{path: "Formula/\(.formula).rb", sha256}]
+        + [.cask | values | {path: "Casks/\(.name).rb", sha256}])})' \
     > "$output/change/plan.json"
 fi
 

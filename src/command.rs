@@ -196,6 +196,10 @@ enum Commands {
         formula: PathBuf,
         #[arg(long)]
         tap_formula: PathBuf,
+        #[arg(long, requires = "tap_cask")]
+        cask: Option<PathBuf>,
+        #[arg(long, requires = "cask")]
+        tap_cask: Option<PathBuf>,
     },
     HomebrewReceipt(ReleaseReceiptArgs),
     AurReceipt(ReleaseReceiptArgs),
@@ -594,7 +598,7 @@ pub fn run() -> Result<()> {
             let project = channel.project(&project)?;
             project.version(&tag)?;
             println!(
-                "{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}",
                 project.source_repo,
                 project.release_workflow,
                 project.built_from.git_ref(&tag),
@@ -603,6 +607,7 @@ pub fn run() -> Result<()> {
                 } else {
                     "-".into()
                 },
+                project.pkgbuild,
                 project.package
             );
         }
@@ -716,11 +721,12 @@ pub fn run() -> Result<()> {
             let project = channel.project(&project)?;
             project.version(&tag)?;
             println!(
-                "{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 project.source_repo,
                 project.release_workflow,
                 project.built_from.git_ref(&tag),
                 project.formula,
+                project.cask.as_deref().unwrap_or("-"),
                 channel.tap.repository,
                 channel.tap.branch
             );
@@ -731,11 +737,22 @@ pub fn run() -> Result<()> {
             tag,
             formula,
             tap_formula,
+            cask,
+            tap_cask,
         } => {
             let channel = homebrew::Channel::load(&channel)?;
             let release: channel::Release = read_stdin_json()?;
             let project = channel.project(&project)?;
-            let verdict = homebrew::check(project, &tag, &release, &formula, &tap_formula)?;
+            let verdict = homebrew::check(
+                project,
+                &tag,
+                &release,
+                &homebrew::Files {
+                    formula: &formula,
+                    tap_formula: &tap_formula,
+                    cask: cask.as_deref().zip(tap_cask.as_deref()),
+                },
+            )?;
             println!(
                 "{}",
                 serde_json::to_string(&verdict)

@@ -245,6 +245,16 @@ fn make_deb(path: &Path, package: &str, version: &str, architecture: &str) {
 }
 
 fn sign_candidate(home: &Path, candidate: &Path, manifest: &Manifest, epoch: u64, subkey: &str) {
+    // gpg ignores the freezing "!" while the faked time equals the real one, and
+    // the clock may then move on before the signature is made.
+    while SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        <= epoch
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     let release = candidate
         .join("dists")
         .join(&manifest.release.suite)

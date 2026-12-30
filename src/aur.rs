@@ -39,6 +39,14 @@ pub struct Project {
     /// asset, so its checksum has to be measured.
     #[serde(default)]
     pub source_archive: bool,
+    /// Release asset that becomes PKGBUILD. A repository with two packages is
+    /// declared twice, and only one of them can use the plain name.
+    #[serde(default = "plain_pkgbuild")]
+    pub pkgbuild: String,
+}
+
+fn plain_pkgbuild() -> String {
+    "PKGBUILD".into()
 }
 
 #[derive(Debug, Serialize)]
@@ -61,6 +69,8 @@ pub struct Files<'a> {
 
 static PKGREL: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[1-9][0-9]{0,3}$"));
 
+static ASSET: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:[a-z0-9][a-z0-9-]*\.)?PKGBUILD$"));
+
 static ADDRESS: LazyLock<Regex> = LazyLock::new(|| pattern(r#"[A-Za-z0-9+.-]*://[^\s"'<>()]*"#));
 
 /// What the AUR shows and installs, according to .SRCINFO.
@@ -81,6 +91,7 @@ impl Channel {
         }
         let mut names = BTreeSet::new();
         let mut packages = BTreeSet::new();
+        let mut assets = BTreeSet::new();
         for project in &channel.projects {
             if !NAME.is_match(&project.name)
                 || !NAME.is_match(&project.package)
@@ -88,15 +99,19 @@ impl Channel {
                 || !WORKFLOW.is_match(&project.release_workflow)
                 || !PREFIX.is_match(&project.tag_prefix)
                 || project.archives == 0
+                || !ASSET.is_match(&project.pkgbuild)
             {
                 return Err(format!(
                     "AR230 project {:?} has a malformed field",
                     project.name
                 ));
             }
-            if !names.insert(&project.name) || !packages.insert(&project.package) {
+            if !names.insert(&project.name)
+                || !packages.insert(&project.package)
+                || !assets.insert((&project.source_repo, &project.pkgbuild))
+            {
                 return Err(format!(
-                    "AR230 project {:?} or its package is declared twice",
+                    "AR230 project {:?} or its package or PKGBUILD is declared twice",
                     project.name
                 ));
             }
@@ -292,7 +307,7 @@ pub fn check(
     let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
     // GitHub renames an asset with a leading dot, so .SRCINFO has another name.
     for (asset, text) in [
-        ("PKGBUILD".to_string(), &pkgbuild),
+        (project.pkgbuild.clone(), &pkgbuild),
         (format!("{}.SRCINFO", project.name), &srcinfo),
     ] {
         if digests.get(asset.as_str()) != Some(&digest(text).as_str()) {
@@ -393,6 +408,7 @@ mod tests {
             package: "demo-bin".into(),
             archives: 2,
             source_archive: false,
+            pkgbuild: plain_pkgbuild(),
         }
     }
 
@@ -594,5 +610,36 @@ mod tests {
         let channel = Channel::load(&path).unwrap();
         assert!(channel.project("ugos-cli").is_ok());
         assert!(channel.project("elsewhere").is_err());
+        assert_eq!(
+            channel.project("devknx-bin").unwrap().pkgbuild,
+            "devknx-bin.PKGBUILD"
+        );
+    }
+
+    #[test]
+    fn two_packages_of_one_repository_need_two_files() {
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("aur.toml");
+        let load = |second: &str| {
+            let entry = |name: &str, pkgbuild: &str| {
+                format!(
+                    "[[projects]]\nname = \"{name}\"\nsource_repo = \"owner/demo\"\n\
+                     release_workflow = \".github/workflows/release.yml\"\nbuilt_from = \"tag\"\n\
+                     tag_prefix = \"v\"\npackage = \"{name}\"\narchives = 1\n\
+                     pkgbuild = \"{pkgbuild}\"\n"
+                )
+            };
+            fs::write(
+                &path,
+                entry("demo", "demo.PKGBUILD") + &entry("demo-bin", second),
+            )
+            .unwrap();
+            Channel::load(&path)
+        };
+        assert!(load("demo-bin.PKGBUILD").is_ok());
+        assert!(load("demo.PKGBUILD").unwrap_err().contains("twice"));
+        for bad in ["../PKGBUILD", "*.PKGBUILD", "demo.install"] {
+            assert!(load(bad).unwrap_err().contains("malformed"), "{bad}");
+        }
     }
 }

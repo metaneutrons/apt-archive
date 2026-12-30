@@ -34,3 +34,26 @@ package = "bups"
 # Built from the source archive GitHub makes from the tag.
 source_archive = true
 archives = 1
+
+# One repository with two packages has two entries, and each is requested on its
+# own. The assets are <name>.SRCINFO and the PKGBUILD named here.
+[[projects]]
+name = "devknx"
+source_repo = "metaneutrons/devknx"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+package = "devknx"
+pkgbuild = "devknx.PKGBUILD"
+# Compiles the released source archive.
+archives = 1
+
+[[projects]]
+name = "devknx-bin"
+source_repo = "metaneutrons/devknx"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+package = "devknx-bin"
+pkgbuild = "devknx-bin.PKGBUILD"
+archives = 2
