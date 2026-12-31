@@ -24,3 +24,17 @@ bundle_id = "cc.metaneutrons.devknx"
 public_key = "+MmdAm0kxYH9kJQdOMHIOpzexBiZuqXHMWO6rts7qAs="
 # Leave out for a universal app.
 hardware = "arm64"
+
+[[projects]]
+name = "snapdog"
+source_repo = "SnapDogRocks/snapdog"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+# {version} is the tag without its prefix.
+archive = "SnapDog-Server-{version}.dmg"
+app = "SnapDog Server.app"
+bundle_id = "com.metaneutrons.snapdog.helper"
+public_key = "KIg907mzCZc4rIUC2zNxtu2HOxy1tDVSOOKrix2ZR9w="
+# The address built into the installed apps. It redirects to the feed here.
+feed_alias = "https://updates.snapdog.cc/helper/appcast.xml"

@@ -134,3 +134,23 @@ package = "morphos-cross-bin"
 archives = 2
 # The MorphOS SDK, which only the MorphOS Team distributes.
 third_party = "https://morphos-team.net/files/"
+
+[[projects]]
+name = "snapdog"
+source_repo = "SnapDogRocks/snapdog"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+package = "snapdog"
+pkgbuild = "snapdog.PKGBUILD"
+archives = 2
+
+[[projects]]
+name = "snapdog-client"
+source_repo = "SnapDogRocks/snapdog"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+package = "snapdog-client"
+pkgbuild = "snapdog-client.PKGBUILD"
+archives = 2

@@ -79,10 +79,14 @@ static ASSET: LazyLock<Regex> =
 
 static ADDRESS: LazyLock<Regex> = LazyLock::new(|| pattern(r#"[A-Za-z0-9+.-]*://[^\s"'<>()]*"#));
 
-/// What the AUR shows and installs, according to .SRCINFO.
-struct Info {
+struct Numbers {
     version: String,
     pkgrel: u32,
+}
+
+/// What the AUR shows and installs, according to .SRCINFO.
+struct Info {
+    numbers: Numbers,
     tag: String,
     archives: BTreeMap<String, String>,
     third_party: Vec<String>,
@@ -199,12 +203,9 @@ impl Project {
                 return Err(format!("AR232 {key} is not {}", self.package));
             }
         }
-        let version = one("pkgver")?;
-        let pkgrel = one("pkgrel")?;
-        let released = self.released(version, pkgrel);
-        if !self.versions.accepts(&released) || !PKGREL.is_match(pkgrel) {
-            return Err("AR232 pkgver or pkgrel is malformed".into());
-        }
+        let numbers = self
+            .numbers(one("pkgver")?, one("pkgrel")?)
+            .ok_or("AR232 pkgver or pkgrel is malformed")?;
         // An install script runs as root on the user's machine, and an epoch
         // overrides every version comparison. Neither is expected here.
         for key in ["install", "epoch"] {
@@ -263,13 +264,46 @@ impl Project {
             ));
         }
         Ok(Info {
-            version: version.into(),
-            pkgrel: pkgrel.parse().expect("validated pkgrel"),
+            numbers,
             tag: tags.pop_first().expect("exactly one tag"),
             archives,
             third_party,
             urls,
         })
+    }
+
+    /// The version the AUR shows today. Only its order matters: what an older
+    /// release fetched is no reason to refuse the next one.
+    fn published(&self, text: &str) -> Result<Numbers> {
+        let one = |key: &str| {
+            let assignment = format!("{key} = ");
+            let mut found = text
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix(assignment.as_str()));
+            match (found.next(), found.next()) {
+                (Some(value), None) => Ok(value),
+                _ => Err(format!(
+                    "AR233 the published .SRCINFO does not name exactly one {key}"
+                )),
+            }
+        };
+        if one("pkgbase")? != self.package {
+            return Err(format!(
+                "AR233 the AUR does not carry {} there",
+                self.package
+            ));
+        }
+        self.numbers(one("pkgver")?, one("pkgrel")?)
+            .ok_or_else(|| "AR233 the published pkgver or pkgrel is malformed".into())
+    }
+
+    fn numbers(&self, version: &str, pkgrel: &str) -> Option<Numbers> {
+        (self.versions.accepts(&self.released(version, pkgrel)) && PKGREL.is_match(pkgrel)).then(
+            || Numbers {
+                version: version.into(),
+                pkgrel: pkgrel.parse().expect("validated pkgrel"),
+            },
+        )
     }
 
     /// The version of the release a package belongs to. A semantic version is
@@ -282,7 +316,7 @@ impl Project {
     }
 }
 
-impl Info {
+impl Numbers {
     fn full_version(&self) -> String {
         format!("{}-{}", self.version, self.pkgrel)
     }
@@ -290,14 +324,16 @@ impl Info {
     fn compare(&self, other: &Self) -> Ordering {
         (order(&self.version), self.pkgrel).cmp(&(order(&other.version), other.pkgrel))
     }
+}
 
+impl Info {
     /// .SRCINFO is what the AUR displays, PKGBUILD is what gets executed. Both
     /// have to say the same.
     fn matches(&self, project: &Project, pkgbuild: &str) -> Result<()> {
         for (key, value) in [
             ("pkgname", project.package.clone()),
-            ("pkgver", self.version.clone()),
-            ("pkgrel", self.pkgrel.to_string()),
+            ("pkgver", self.numbers.version.clone()),
+            ("pkgrel", self.numbers.pkgrel.to_string()),
         ] {
             let assignment = format!("{key}=");
             let mut found = pkgbuild
@@ -361,10 +397,12 @@ pub fn check(
     info.matches(project, &pkgbuild)?;
     third_party_files(project.third_party.as_ref(), info.third_party.len())
         .map_err(|error| format!("AR232 the package {error}"))?;
-    if project.released(&info.version, &info.pkgrel.to_string()) != version || info.tag != tag {
+    if project.released(&info.numbers.version, &info.numbers.pkgrel.to_string()) != version
+        || info.tag != tag
+    {
         return Err(format!(
             "AR232 the package of {tag} is {} from {}",
-            info.version, info.tag
+            info.numbers.version, info.tag
         ));
     }
     if info.archives.len() != project.archives {
@@ -402,21 +440,21 @@ pub fn check(
         [false, false] => (Action::Create, None),
         [true, true] => {
             let old_srcinfo = read_text(current.srcinfo, "AR233")?;
-            let old = project.info(&old_srcinfo)?;
+            let old = project.published(&old_srcinfo)?;
             let same = old_srcinfo == srcinfo && read_text(current.pkgbuild, "AR233")? == pkgbuild;
-            let action = match info.compare(&old) {
+            let action = match info.numbers.compare(&old) {
                 _ if same => Action::Unchanged,
                 Ordering::Greater => Action::Update,
                 Ordering::Equal => {
                     return Err(format!(
                         "AR233 the AUR carries different files for {}",
-                        info.full_version()
+                        info.numbers.full_version()
                     ));
                 }
                 Ordering::Less => {
                     return Err(format!(
                         "AR233 {} is older than {} in the AUR",
-                        info.full_version(),
+                        info.numbers.full_version(),
                         old.full_version()
                     ));
                 }
@@ -429,7 +467,7 @@ pub fn check(
         project: project.name.clone(),
         tag: tag.to_string(),
         package: project.package.clone(),
-        version: info.full_version(),
+        version: info.numbers.full_version(),
         pkgbuild_sha256: digest(&pkgbuild),
         srcinfo_sha256: digest(&srcinfo),
         aur_version,
@@ -656,6 +694,30 @@ mod tests {
         let mut changed = new.clone();
         changed.0.push_str("# note\n");
         assert!(refused(&changed).contains("different files"));
+    }
+
+    #[test]
+    fn takes_over_a_package_with_other_sources() {
+        let new = files("1.0.1", 1);
+        let (pkgbuild, srcinfo) = files("1.0.0", 1);
+        let raw =
+            "\tsource = demo.service::https://raw.example.org/demo.service\n\tsha256sums = SKIP\n";
+        let old = (
+            pkgbuild,
+            srcinfo.replace("\n\npkgname", &format!("\n{raw}\npkgname")),
+        );
+        let verdict = run("v1.0.1", &new, Some(&old)).unwrap();
+        assert_eq!(verdict.action, Action::Update);
+        assert_eq!(verdict.aur_version.as_deref(), Some("1.0.0-1"));
+        // The next version itself gets no such licence.
+        assert!(run("v1.0.0", &old, None).is_err());
+        let refused = |from: &str, to: &str| {
+            let old = (old.0.clone(), old.1.replace(from, to));
+            run("v1.0.1", &new, Some(&old)).unwrap_err()
+        };
+        assert!(refused("pkgbase = demo-bin", "pkgbase = other").contains("does not carry"));
+        assert!(refused("pkgver = 1.0.0", "pkgver = 1.0").contains("malformed"));
+        assert!(refused("\tpkgrel = 1\n", "").contains("exactly one pkgrel"));
     }
 
     #[test]

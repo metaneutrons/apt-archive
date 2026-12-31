@@ -26,9 +26,10 @@ field() { jq -er --arg name "$1" '.[$name] | strings' "$change/plan.json" || fai
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 project=$(field project); version=$(field version); archive=$(field archive)
 base=$(field base); base_url=$(field base_url); bucket=$(field bucket); account_id=$(field account_id)
-hosting=$(field hosting); archive_url=$(field archive_url)
+hosting=$(field hosting); archive_url=$(field archive_url); feed_address=$(field feed_address)
 [[ "$project" =~ ^[a-z0-9][a-z0-9-]{1,63}$ ]] || fail 'the project name is malformed'
-[[ "$archive" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$ ]] || fail 'the archive name is malformed'
+[[ "$archive" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.(zip|dmg)$ ]] || fail 'the archive name is malformed'
+[[ "$feed_address" =~ ^https://[a-z0-9.-]+/[A-Za-z0-9_/-]+\.xml$ ]] || fail 'the feed address is malformed'
 [[ -z "$base" || "$base" =~ ^[0-9a-f]{64}$ ]] || fail 'the base digest is malformed'
 [[ "$base_url" =~ ^https://[a-z0-9.-]+$ ]] || fail 'the site address is malformed'
 [[ "$bucket" =~ ^[a-z0-9-]+$ && "$account_id" =~ ^[0-9a-f]{32}$ ]] || fail 'the bucket is malformed'
@@ -37,7 +38,7 @@ case "$hosting" in
   site)    [[ "$archive_url" == "$base_url/$project/$archive" ]] ;;
   *) false ;;
 esac || fail 'the download address is malformed'
-[[ "$(sha "$change/archive.zip")" == "$(field sha256)" ]] || fail 'the archive is not the checked file'
+[[ "$(sha "$change/app-archive")" == "$(field sha256)" ]] || fail 'the archive is not the checked file'
 [[ "$(sha "$change/appcast.xml")" == "$(field feed_sha256)" ]] || fail 'the feed is not the checked file'
 
 work=$(mktemp -d)
@@ -56,23 +57,25 @@ case "$step" in
     ;;
   archive)
     if [[ "$hosting" == release ]]; then
-      serves "$archive_url" "$change/archive.zip" || fail "the release does not serve $archive"
+      serves "$archive_url" "$change/app-archive" || fail "the release does not serve $archive"
       printf 'the public release serves %s; nothing to upload\n' "$archive"
       exit 0
     fi
     etag=$(fetch "$project/$archive" "$work/archive")
     if [[ -n "$etag" ]]; then
-      cmp -s "$work/archive" "$change/archive.zip" || fail "$archive exists with other content"
+      cmp -s "$work/archive" "$change/app-archive" || fail "$archive exists with other content"
       printf 'the bucket already holds %s\n' "$archive"
     else
-      r2 put-object --bucket "$bucket" --key "$project/$archive" --body "$change/archive.zip" \
-        --content-type application/zip --cache-control 'public, max-age=31536000, immutable' \
+      type=application/zip
+      [[ "$archive" == *.zip ]] || type=application/x-apple-diskimage
+      r2 put-object --bucket "$bucket" --key "$project/$archive" --body "$change/app-archive" \
+        --content-type "$type" --cache-control 'public, max-age=31536000, immutable' \
         --if-none-match '*' >/dev/null || fail "cannot upload $archive"
     fi
-    serves "$archive_url" "$change/archive.zip" || fail "$archive_url does not serve the checked file"
+    serves "$archive_url" "$change/app-archive" || fail "$archive_url does not serve the checked file"
     ;;
   feed)
-    serves "$archive_url" "$change/archive.zip" || fail "$archive_url does not serve the checked file"
+    serves "$archive_url" "$change/app-archive" || fail "$archive_url does not serve the checked file"
     etag=$(fetch "$project/appcast.xml" "$work/feed")
     if [[ -n "$etag" ]] && cmp -s "$work/feed" "$change/appcast.xml"; then
       printf 'the feed already announces %s %s\n' "$project" "$version"
@@ -88,7 +91,14 @@ case "$step" in
     ;;
   verify)
     serves "$base_url/$project/appcast.xml" "$change/appcast.xml" || fail "the site does not announce $project $version"
-    serves "$archive_url" "$change/archive.zip" || fail "$archive_url does not serve the checked file"
+    serves "$archive_url" "$change/app-archive" || fail "$archive_url does not serve the checked file"
+    # An older address can only be redirected once there is something behind it.
+    if [[ -z "$base" && "$feed_address" != "$base_url/$project/appcast.xml" ]]; then
+      printf '::warning::redirect %s to %s before the next release\n' \
+        "$feed_address" "$base_url/$project/appcast.xml"
+      exit 0
+    fi
+    serves "$feed_address" "$change/appcast.xml" || fail "installed apps ask $feed_address, which does not lead to the feed"
     printf 'installed apps get exactly the checked files of %s %s\n' "$project" "$version"
     ;;
   *) fail "unknown step: $step" ;;

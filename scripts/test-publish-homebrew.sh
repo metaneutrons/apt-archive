@@ -34,7 +34,8 @@ case "$*" in
   'pr list '*) cat "$WORK/number" 2>/dev/null || true ;;
   'pr create '*) echo 12 > "$WORK/number"; echo https://github.com/owner/homebrew-tap/pull/12 ;;
   'api repos/owner/homebrew-tap/commits/'*) cat "$WORK/state" ;;
-  'api repos/owner/homebrew-tap/branches/main/protection '*) cat "$WORK/contexts" ;;
+  'api repos/owner/homebrew-tap/rules/branches/main '*) cat "$WORK/rules" ;;
+  'api repos/owner/homebrew-tap/branches/main/protection '*) cat "$WORK/contexts" 2>/dev/null ;;
   'pr merge 12 '*'--match-head-commit '*)
     call="$*"
     git -C "$WORK/tap.git" update-ref refs/heads/main "${call##* }" ;;
@@ -74,12 +75,20 @@ echo 'completed failure' > "$work/state"
 refused wait "ended with 'failure'" 'a failed qualification was accepted'
 echo 'in_progress none' > "$work/state"
 WAIT_SECONDS=0 refused wait 'after the time limit' 'the wait has no end'
+echo '' > "$work/rules"
 echo 'Formula qualification' > "$work/contexts"
 refused merge 'has not passed' 'an unqualified commit was merged'
 echo 'completed success' > "$work/state"
 run wait || die 'a passed qualification was not recognised'
 echo 'Something else' > "$work/contexts"
 refused merge 'no longer required' 'an unprotected tap was accepted'
+rm "$work/contexts"
+refused merge 'no longer required' 'a tap without any protection was accepted'
+echo 'completed failure' > "$work/state"; echo 'Formula qualification' > "$work/rules"
+refused merge 'has not passed' 'a ruleset was taken for a passed qualification'
+echo 'completed success' > "$work/state"; rm "$work/rules"
+refused merge 'cannot read the rules' 'unreadable rules counted as protection'
+echo '' > "$work/rules"
 [[ "$(main)" == "$base" ]] || die 'a refused merge changed main'
 refused verify 'does not carry' 'verify missed the old files'
 
