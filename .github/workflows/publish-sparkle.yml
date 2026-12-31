@@ -82,12 +82,12 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
           scripts/fetch-handover.sh --account "$ACCOUNT_ID" --bucket "$INBOX" \
-            --project "$PROJECT" --tag "$TAG" --archive "$ARCHIVE" --output-dir handover
+            --project "$PROJECT" --tag "$TAG" --archive "$ARCHIVE" --output-dir handed-over
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: handover
-          path: handover
+          name: handed-over
+          path: handed-over
           if-no-files-found: error
           retention-days: 7
 
@@ -113,8 +113,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.request.outputs.inbox != ''
         with:
-          name: handover
-          path: handover
+          name: handed-over
+          path: handed-over
 
       - name: Compare
         id: compare
@@ -127,7 +127,7 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/sparkle"
           options=()
-          [[ -z "$INBOX" ]] || options=(--handover-dir handover)
+          [[ -z "$INBOX" ]] || options=(--handover-dir handed-over)
           scripts/check-sparkle.sh --project "$PROJECT" --tag "$TAG" --output-dir "$out" "${options[@]}"
           cat "$out/feed.diff"
           printf 'action=%s\nverdict=%s\n' "$(jq -r .action "$out/verdict.json")" \
