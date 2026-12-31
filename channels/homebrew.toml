@@ -96,3 +96,18 @@ tag_prefix = "v"
 formula = "aros-tools"
 # macOS on ARM only.
 archives = 3
+
+[[projects]]
+name = "morphos-cross"
+source_repo = "metaneutrons/morphos-cross"
+release_workflow = ".github/workflows/release.yml"
+# The release workflow runs on main and creates the tag itself.
+built_from = "main"
+tag_prefix = "v"
+# The date of the MorphOS SDK and a revision: v20260529-r4.
+versions = "date-revision"
+formula = "morphos-cross"
+# macOS on ARM, Linux on Intel and ARM.
+archives = 3
+# The MorphOS SDK, which only the MorphOS Team distributes.
+third_party = "https://morphos-team.net/files/"

@@ -121,6 +121,67 @@ pub(crate) static PREFIX: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^(?:[a-z0-9][a-z0-9-]*-)?v?$"));
 pub(crate) static VERSION: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$"));
+static DATE_REVISION: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[1-9][0-9]{7}-r[1-9][0-9]{0,3}$"));
+static FOLDER: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^https://[a-z0-9-]+(?:\.[a-z0-9-]+)+/(?:[A-Za-z0-9_-]+/)*$"));
+static FILE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z0-9][A-Za-z0-9._-]*$"));
+
+/// How a project numbers its releases.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Versions {
+    #[default]
+    Semantic,
+    /// A date and a revision, `20260529-r4`, for a project that follows
+    /// somebody else's dated releases.
+    DateRevision,
+}
+
+impl Versions {
+    pub(crate) fn accepts(self, version: &str) -> bool {
+        match self {
+            Self::Semantic => VERSION.is_match(version),
+            Self::DateRevision => DATE_REVISION.is_match(version),
+        }
+    }
+
+    pub(crate) fn form(self) -> &'static str {
+        match self {
+            Self::Semantic => "<major>.<minor>.<patch>",
+            Self::DateRevision => "<yyyymmdd>-r<revision>",
+        }
+    }
+}
+
+/// The folder on somebody else's server from which a package may fetch exactly
+/// one file, which the project itself must not distribute.
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+pub struct ThirdParty(String);
+
+impl ThirdParty {
+    pub(crate) fn is_valid(&self) -> bool {
+        FOLDER.is_match(&self.0) && !self.0.starts_with("https://github.com/")
+    }
+
+    pub(crate) fn holds(&self, url: &str) -> bool {
+        url.strip_prefix(&self.0)
+            .is_some_and(|name| FILE.is_match(name))
+    }
+}
+
+/// Whether the package fetches one such file where one is declared, and none otherwise.
+pub(crate) fn third_party_files(declared: Option<&ThirdParty>, found: usize) -> Result<()> {
+    let expected = usize::from(declared.is_some());
+    if found == expected {
+        return Ok(());
+    }
+    Err(format!(
+        "names {found} third party files, expected {expected}"
+    ))
+}
+
 impl Release {
     /// File name to SHA-256, as GitHub measured it, of a published stable release.
     pub(crate) fn digests(&self, tag: &str) -> Result<BTreeMap<&str, &str>> {
@@ -211,6 +272,7 @@ fn judge(
 pub(crate) fn order(version: &str) -> Vec<u32> {
     version
         .split('.')
+        .flat_map(|part| part.split("-r"))
         .map(|part| part.parse().expect("validated version"))
         .collect()
 }

@@ -18,7 +18,7 @@ root=$(unset CDPATH; cd -- "$(dirname -- "$0")/.." && pwd -P)
 field() { jq -er --arg name "$1" '.[$name] | strings' "$change/plan.json" || fail "plan.json lacks $1"; }
 package=$(field package); version=$(field version); base=$(field base)
 [[ "$package" =~ ^[a-z0-9][a-z0-9-]{1,63}$ ]] || fail 'the package name is malformed'
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || fail 'the version is malformed'
+[[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+|[0-9]{8})-[0-9]+$ ]] || fail 'the version is malformed'
 [[ -z "$base" || "$base" =~ ^[0-9a-f]{40}$ ]] || fail 'the base commit is malformed'
 for name in PKGBUILD SRCINFO; do
   want=$(field "$(tr '[:upper:]' '[:lower:]' <<< "$name")_sha256")

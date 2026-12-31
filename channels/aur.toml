@@ -120,3 +120,17 @@ built_from = "tag"
 tag_prefix = "v"
 package = "aros-tools-bin"
 archives = 2
+
+# The assets are morphos-cross-bin.SRCINFO and PKGBUILD.
+[[projects]]
+name = "morphos-cross-bin"
+source_repo = "metaneutrons/morphos-cross"
+release_workflow = ".github/workflows/release.yml"
+built_from = "main"
+tag_prefix = "v"
+# v20260529-r4 is pkgver 20260529 and pkgrel 4.
+versions = "date-revision"
+package = "morphos-cross-bin"
+archives = 2
+# The MorphOS SDK, which only the MorphOS Team distributes.
+third_party = "https://morphos-team.net/files/"

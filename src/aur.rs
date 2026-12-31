@@ -3,8 +3,8 @@
 
 use crate::{
     channel::{
-        Action, NAME, PREFIX, REPOSITORY, Release, Source, Steps, Target, VERSION, WORKFLOW, order,
-        pattern, read_text,
+        Action, NAME, PREFIX, REPOSITORY, Release, Source, Steps, Target, ThirdParty, Versions,
+        WORKFLOW, order, pattern, read_text, third_party_files,
     },
     manifest::Result,
 };
@@ -43,6 +43,10 @@ pub struct Project {
     /// declared twice, and only one of them can use the plain name.
     #[serde(default = "plain_pkgbuild")]
     pub pkgbuild: String,
+    /// A `date-revision` becomes pkgver and pkgrel.
+    #[serde(default)]
+    pub versions: Versions,
+    pub third_party: Option<ThirdParty>,
 }
 
 fn plain_pkgbuild() -> String {
@@ -67,6 +71,7 @@ pub struct Files<'a> {
     pub srcinfo: &'a Path,
 }
 
+static SHA256: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[0-9a-f]{64}$"));
 static PKGREL: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[1-9][0-9]{0,3}$"));
 
 static ASSET: LazyLock<Regex> =
@@ -80,6 +85,7 @@ struct Info {
     pkgrel: u32,
     tag: String,
     archives: BTreeMap<String, String>,
+    third_party: Vec<String>,
     urls: Vec<String>,
 }
 
@@ -101,6 +107,10 @@ impl Channel {
                 || !PREFIX.is_match(&project.tag_prefix)
                 || project.archives == 0
                 || !ASSET.is_match(&project.pkgbuild)
+                || project
+                    .third_party
+                    .as_ref()
+                    .is_some_and(|folder| !folder.is_valid())
             {
                 return Err(format!(
                     "AR230 project {:?} has a malformed field",
@@ -131,11 +141,12 @@ impl Channel {
 impl Project {
     pub fn version<'a>(&self, tag: &'a str) -> Result<&'a str> {
         tag.strip_prefix(self.tag_prefix.as_str())
-            .filter(|version| VERSION.is_match(version))
+            .filter(|version| self.versions.accepts(version))
             .ok_or_else(|| {
                 format!(
-                    "AR231 tag {tag:?} is not {}<major>.<minor>.<patch>",
-                    self.tag_prefix
+                    "AR231 tag {tag:?} is not {}{}",
+                    self.tag_prefix,
+                    self.versions.form()
                 )
             })
     }
@@ -190,7 +201,8 @@ impl Project {
         }
         let version = one("pkgver")?;
         let pkgrel = one("pkgrel")?;
-        if !VERSION.is_match(version) || !PKGREL.is_match(pkgrel) {
+        let released = self.released(version, pkgrel);
+        if !self.versions.accepts(&released) || !PKGREL.is_match(pkgrel) {
             return Err("AR232 pkgver or pkgrel is malformed".into());
         }
         // An install script runs as root on the user's machine, and an epoch
@@ -205,6 +217,7 @@ impl Project {
         let mut tags = BTreeSet::new();
         let mut archives = BTreeMap::new();
         let mut urls = Vec::new();
+        let mut third_party = Vec::new();
         for (key, sources) in &fields {
             let Some(suffix) = key.strip_prefix("source") else {
                 if key.contains("sums") && !key.starts_with("sha256sums") {
@@ -218,6 +231,20 @@ impl Project {
                 .ok_or_else(|| format!("AR232 {key} has no matching sha256sums"))?;
             for (source, sum) in sources.iter().zip(sums) {
                 let url = source.split_once("::").map_or(*source, |(_, url)| url);
+                if self
+                    .third_party
+                    .as_ref()
+                    .is_some_and(|folder| folder.holds(url))
+                {
+                    // Nobody but the project vouches for this one, so at least
+                    // it has to be pinned.
+                    if !SHA256.is_match(sum) {
+                        return Err(format!("AR232 {url} has no SHA-256"));
+                    }
+                    urls.push(url.to_string());
+                    third_party.push(sum.to_string());
+                    continue;
+                }
                 let (tag, name) = url
                     .strip_prefix(&repository)
                     .and_then(|path| self.source(path))
@@ -240,8 +267,18 @@ impl Project {
             pkgrel: pkgrel.parse().expect("validated pkgrel"),
             tag: tags.pop_first().expect("exactly one tag"),
             archives,
+            third_party,
             urls,
         })
+    }
+
+    /// The version of the release a package belongs to. A semantic version is
+    /// pkgver alone, and pkgrel counts the packages made from it.
+    fn released(&self, pkgver: &str, pkgrel: &str) -> String {
+        match self.versions {
+            Versions::Semantic => pkgver.to_string(),
+            Versions::DateRevision => format!("{pkgver}-r{pkgrel}"),
+        }
     }
 }
 
@@ -270,7 +307,12 @@ impl Info {
                 return Err(format!("AR232 PKGBUILD does not set {key} once to {value}"));
             }
         }
-        for text in self.urls.iter().chain(self.archives.values()) {
+        for text in self
+            .urls
+            .iter()
+            .chain(self.archives.values())
+            .chain(&self.third_party)
+        {
             if !pkgbuild.contains(text.as_str()) {
                 return Err(format!("AR232 PKGBUILD does not contain {text}"));
             }
@@ -317,7 +359,9 @@ pub fn check(
     }
     let info = project.info(&srcinfo)?;
     info.matches(project, &pkgbuild)?;
-    if info.version != version || info.tag != tag {
+    third_party_files(project.third_party.as_ref(), info.third_party.len())
+        .map_err(|error| format!("AR232 the package {error}"))?;
+    if project.released(&info.version, &info.pkgrel.to_string()) != version || info.tag != tag {
         return Err(format!(
             "AR232 the package of {tag} is {} from {}",
             info.version, info.tag
@@ -410,7 +454,111 @@ mod tests {
             archives: 2,
             source_archive: false,
             pkgbuild: plain_pkgbuild(),
+            versions: Versions::Semantic,
+            third_party: None,
         }
+    }
+
+    /// The package of a dated release, which also fetches a third party's file.
+    fn dated(date: &str, revision: u32) -> (String, String) {
+        let (pkgbuild, srcinfo) = files(date, revision);
+        let (from, to) = (format!("/v{date}/"), format!("/v{date}-r{revision}/"));
+        let (sdk, sum) = ("https://sdk.example.org/files/sdk.lha", "e".repeat(64));
+        (
+            format!(
+                "{}source=(\"sdk.lha::{sdk}\")\nsha256sums=('{sum}')\n",
+                pkgbuild.replace(&from, &to)
+            ),
+            srcinfo.replace(&from, &to).replace(
+                "\n\npkgname",
+                &format!("\n\tsource = sdk.lha::{sdk}\n\tsha256sums = {sum}\n\npkgname"),
+            ),
+        )
+    }
+
+    fn run_dated(
+        tag: &str,
+        new: &(String, String),
+        old: Option<&(String, String)>,
+    ) -> Result<Verdict> {
+        let mut project = project();
+        project.versions = Versions::DateRevision;
+        project.third_party = Some(
+            toml::Value::from("https://sdk.example.org/files/")
+                .try_into()
+                .unwrap(),
+        );
+        run_for(&project, tag, new, old)
+    }
+
+    #[test]
+    fn a_dated_release_becomes_pkgver_and_pkgrel() {
+        let new = dated("20260529", 10);
+        let action =
+            |old: Option<&(String, String)>| run_dated("v20260529-r10", &new, old).unwrap().action;
+        assert_eq!(action(None), Action::Create);
+        assert_eq!(action(Some(&new)), Action::Unchanged);
+        assert_eq!(action(Some(&dated("20260529", 9))), Action::Update);
+        assert_eq!(action(Some(&dated("20260101", 11))), Action::Update);
+        let verdict = run_dated("v20260529-r10", &new, None).unwrap();
+        assert_eq!(verdict.version, "20260529-10");
+        let refused = |tag: &str, new: &(String, String), old: Option<&(String, String)>| {
+            run_dated(tag, new, old).unwrap_err()
+        };
+        assert!(refused("v20260529-r10", &new, Some(&dated("20260530", 1))).contains("older"));
+        // The revision is part of the release, so another pkgrel is another release.
+        assert!(refused("v20260529-r9", &new, None).contains("the package of v20260529-r9"));
+        assert!(refused("v1.0.0", &files("1.0.0", 1), None).contains("<revision>"));
+        assert!(
+            run("v20260529-r10", &new, None)
+                .unwrap_err()
+                .contains("<major>")
+        );
+    }
+
+    #[test]
+    fn accepts_one_pinned_third_party_file_only() {
+        let (pkgbuild, srcinfo) = dated("20260529", 4);
+        let of = |from: &str, to: &str| {
+            run_dated(
+                "v20260529-r4",
+                &(pkgbuild.replace(from, to), srcinfo.replace(from, to)),
+                None,
+            )
+        };
+        let refused = |from: &str, to: &str| of(from, to).unwrap_err();
+        assert!(of("nothing", "changes").is_ok());
+        assert!(refused("sdk.example.org", "sdk.example.com").contains("not a release"));
+        assert!(refused("/files/sdk", "/files/../sdk").contains("not a release"));
+        assert!(refused(&"e".repeat(64), "SKIP").contains("no SHA-256"));
+        // The script pins another checksum than the page shows.
+        let script = pkgbuild.replace(&"e".repeat(64), &"f".repeat(64));
+        assert!(
+            run_dated("v20260529-r4", &(script, srcinfo.clone()), None)
+                .unwrap_err()
+                .contains("does not contain")
+        );
+        let second = srcinfo.replace(
+            &format!("\tsha256sums = {}", "e".repeat(64)),
+            &format!("\tsource = https://sdk.example.org/files/b\n\tsha256sums = {0}\n\tsha256sums = {0}", "e".repeat(64)),
+        );
+        let script = format!("{pkgbuild}# https://sdk.example.org/files/b\n");
+        assert!(
+            run_dated("v20260529-r4", &(script, second), None)
+                .unwrap_err()
+                .contains("names 2 third party files")
+        );
+        let mut project = project();
+        project.third_party = Some(
+            toml::Value::from("https://sdk.example.org/files/")
+                .try_into()
+                .unwrap(),
+        );
+        assert!(
+            run_for(&project, "v1.0.0", &files("1.0.0", 1), None)
+                .unwrap_err()
+                .contains("names 0 third party files")
+        );
     }
 
     fn files(version: &str, pkgrel: u32) -> (String, String) {
@@ -436,6 +584,15 @@ mod tests {
     }
 
     fn run(tag: &str, new: &(String, String), old: Option<&(String, String)>) -> Result<Verdict> {
+        run_for(&project(), tag, new, old)
+    }
+
+    fn run_for(
+        project: &Project,
+        tag: &str,
+        new: &(String, String),
+        old: Option<&(String, String)>,
+    ) -> Result<Verdict> {
         let asset = |name: &str, digest: String| Asset {
             name: name.into(),
             digest: Some(format!("sha256:{digest}")),
@@ -461,7 +618,7 @@ mod tests {
         }
         let (new_p, new_s, old_p, old_s) = (path("P"), path("S"), path("old-P"), path("old-S"));
         check(
-            &project(),
+            project,
             tag,
             &release,
             None,

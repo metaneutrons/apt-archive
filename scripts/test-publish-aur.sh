@@ -24,7 +24,8 @@ PATH="$work/bin:$PATH"
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 plan() {
   jq -n --arg base "$1" --arg p "$(sha "$work/change/PKGBUILD")" --arg s "$(sha "$work/change/SRCINFO")" \
-    '{$base, project: "demo", tag: "v1.0.0", package: "demo-bin", version: "1.0.0-1",
+    --arg v "${2:-1.0.0-1}" \
+    '{$base, project: "demo", tag: "v1.0.0", package: "demo-bin", version: $v,
       pkgbuild_sha256: $p, srcinfo_sha256: $s}' > "$work/change/plan.json"
 }
 listed() { jq -n --arg v "$1" '{results: [{Version: $v}]}' > "$work/rpc"; }
@@ -57,6 +58,15 @@ passes push 'an update failed'
 
 listed 1.0.0-1
 passes verify 'the published package was not recognised'
+# A dated release: pkgver is the date, pkgrel the revision.
+plan "$first" 20260529-4
+listed 20260529-4
+passes verify 'a dated version was refused'
+for version in 20260529 20260529-r4 2026-4 '1.0.0-1 x'; do
+  plan "$first" "$version"
+  refused verify 'the version is malformed' "the version '$version' was accepted"
+done
+plan "$first"
 listed 0.9.0-1
 refused verify 'does not serve' 'a stale RPC answer was accepted'
 listed 1.0.0-1
