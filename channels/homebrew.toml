@@ -111,3 +111,14 @@ formula = "morphos-cross"
 archives = 3
 # The MorphOS SDK, which only the MorphOS Team distributes.
 third_party = "https://morphos-team.net/files/"
+
+[[projects]]
+name = "ruscore"
+source_repo = "metaneutrons/ruscore"
+release_workflow = ".github/workflows/release.yaml"
+# release-please creates the tag in the release workflow on main.
+built_from = "main"
+tag_prefix = "ruscore-v"
+formula = "ruscore"
+# macOS only.
+archives = 2
