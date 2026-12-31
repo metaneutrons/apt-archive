@@ -93,7 +93,13 @@ case "$step" in
     ;;
   merge)
     head=$(opened head); number=$(opened number)
-    contexts=$(gh api "repos/$tap/branches/$branch/protection" --jq '[.required_status_checks.contexts[]] | join(",")')
+    # A tap requires the check through a ruleset or through branch protection.
+    contexts=$(gh api "repos/$tap/rules/branches/$branch" --jq '[.[] | select(.type == "required_status_checks")
+      | .parameters.required_status_checks[].context] | join(",")') || fail "cannot read the rules of $tap"
+    if [[ ",$contexts," != *",$check,"* ]]; then
+      contexts=$(gh api "repos/$tap/branches/$branch/protection" \
+        --jq '[.required_status_checks.contexts[]] | join(",")') || contexts=''
+    fi
     [[ ",$contexts," == *",$check,"* ]] || fail "'$check' is no longer required on $tap"
     [[ "$(qualification "$head")" == 'completed success' ]] || fail "'$check' has not passed on $head"
     # Merges only the commit that was qualified.

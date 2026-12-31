@@ -76,13 +76,15 @@ fi
   ${cask_args[@]+"${cask_args[@]}"} \
   < "$output/release.json" > "$output/verdict.json" || fail 'the release was refused'
 
-# The tap requires its README to be generated from the formulas.
 for path in "${paths[@]}"; do
   mkdir -p "$output/tap/${path%/*}"
   install -m 0644 "$output/new/$path" "$output/tap/$path"
 done
-(cd "$output/tap" && scripts/generate-readme.sh README.md) \
-  || fail 'the tap cannot generate its README'
+# A tap whose README lists the formulas generates it; another one keeps its own.
+if [[ -e "$output/tap/scripts/generate-readme.sh" ]]; then
+  (cd "$output/tap" && scripts/generate-readme.sh README.md) \
+    || fail 'the tap cannot generate its README'
+fi
 base=$(git -C "$output/tap" rev-parse HEAD)
 git -C "$output/tap" add --all
 git -C "$output/tap" diff --cached --name-only > "$output/changed"
@@ -92,7 +94,7 @@ action=$(jq -r .action "$output/verdict.json")
 if [[ "$action" == unchanged ]]; then
   [[ ! -s "$output/changed" ]] || fail 'nothing is new, but the tap would change'
 else
-  # Nothing but these files and the generated README may ever change.
+  # Nothing but these files and a generated README may ever change.
   while IFS= read -r changed; do
     [[ "$changed" == README.md ]] || grep -Fxq -- "$changed" <(printf '%s\n' "${paths[@]}") \
       || fail "unexpected change to $changed"

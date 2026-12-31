@@ -43,6 +43,8 @@ pub struct Project {
     pub tag_prefix: String,
     pub formula: String,
     pub archives: usize,
+    /// Its own tap instead of the common one.
+    pub tap: Option<String>,
     /// The macOS app, for a project that has one.
     pub cask: Option<String>,
     #[serde(default)]
@@ -129,6 +131,10 @@ impl Channel {
                 || !PREFIX.is_match(&project.tag_prefix)
                 || project.archives == 0
                 || project
+                    .tap
+                    .as_ref()
+                    .is_some_and(|tap| !REPOSITORY.is_match(tap))
+                || project
                     .third_party
                     .as_ref()
                     .is_some_and(|folder| !folder.is_valid())
@@ -143,11 +149,11 @@ impl Channel {
                 ));
             }
             if !names.insert(&project.name)
-                || !formulas.insert(&project.formula)
+                || !formulas.insert((self.tap(project), &project.formula))
                 || project
                     .cask
                     .as_ref()
-                    .is_some_and(|cask| !casks.insert(cask))
+                    .is_some_and(|cask| !casks.insert((self.tap(project), cask)))
             {
                 return Err(format!(
                     "AR200 project {:?} or its formula or cask is declared twice",
@@ -165,10 +171,15 @@ impl Channel {
             .ok_or_else(|| format!("AR200 project {name:?} is not declared"))
     }
 
+    /// The repository that carries the project's formula.
+    pub fn tap<'a>(&'a self, project: &'a Project) -> &'a str {
+        project.tap.as_deref().unwrap_or(&self.tap.repository)
+    }
+
     pub fn target<'a>(&self, project: &'a Project) -> Target<'a> {
         Target {
             channel: "homebrew",
-            domain: self.tap.repository.clone(),
+            domain: self.tap(project).to_string(),
             source_repo: &project.source_repo,
             steps: Steps {
                 preparing: &["change", "token", "open", "wait"],
@@ -487,6 +498,7 @@ mod tests {
             tag_prefix: "v".into(),
             formula: "demo-cli".into(),
             archives: 2,
+            tap: None,
             cask: None,
             versions: Versions::Semantic,
             third_party: None,
@@ -942,6 +954,35 @@ mod tests {
         }
         assert!(judged("success", "skipped", None, None).is_err());
         assert!(judged("success", "success", None, same).is_err());
+    }
+
+    #[test]
+    fn a_project_may_have_its_own_tap() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("channels/homebrew.toml");
+        let mut channel = Channel::load(&path).unwrap();
+        let mut own = project();
+        own.tap = Some("other/homebrew-tap".into());
+        own.formula = channel.projects[0].formula.clone();
+        let mut same = project();
+        same.formula = own.formula.clone();
+        channel.projects.push(own);
+        assert!(channel.validate().is_ok());
+        let own = channel.projects.last().unwrap();
+        assert_eq!(channel.tap(own), "other/homebrew-tap");
+        assert_eq!(channel.target(own).domain, "other/homebrew-tap");
+        assert_eq!(
+            channel.target(&channel.projects[0]).domain,
+            channel.tap.repository
+        );
+        // Within one tap a formula has one owner.
+        channel.projects.pop();
+        channel.projects.push(same);
+        assert!(channel.validate().is_err());
+        channel.projects.pop();
+        let mut malformed = project();
+        malformed.tap = Some("other/../tap".into());
+        channel.projects.push(malformed);
+        assert!(channel.validate().is_err());
     }
 
     #[test]

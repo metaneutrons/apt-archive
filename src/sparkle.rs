@@ -45,6 +45,9 @@ pub struct Project {
     pub bundle_id: String,
     pub public_key: String,
     pub hardware: Option<String>,
+    /// The address the installed apps ask, if it is an older one that redirects
+    /// to the feed of this site.
+    pub feed_alias: Option<String>,
 }
 
 /// Where installed apps download the archive. A public GitHub release already
@@ -91,6 +94,8 @@ pub struct Verdict {
     pub archive_url: String,
     pub sha256: String,
     pub feed_sha256: String,
+    /// The address the app asks for updates.
+    pub feed_address: String,
     pub feed_version: Option<String>,
     pub action: Action,
 }
@@ -108,9 +113,14 @@ static BASE_URL: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^https://[a-z0-9-]+(?:\.[a-z0-9-]+)+$"));
 static BUCKET: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$"));
 static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[0-9a-f]{32}$"));
-static ARCHIVE: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"^[A-Za-z0-9][A-Za-z0-9._-]*\{tag\}[A-Za-z0-9._-]*\.zip$"));
-static APP: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z0-9][A-Za-z0-9_-]*\.app$"));
+static ARCHIVE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"^[A-Za-z0-9][A-Za-z0-9._-]*\{(?:tag|version)\}[A-Za-z0-9._-]*\.(?:zip|dmg)$")
+});
+static APP: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[A-Za-z0-9](?:[A-Za-z0-9 _-]*[A-Za-z0-9_-])?\.app$"));
+static FEED_ALIAS: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"^https://[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[A-Za-z0-9_-]+)*/[A-Za-z0-9_-]+\.xml$")
+});
 static BUNDLE_ID: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"));
 static HARDWARE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^arm64$"));
@@ -151,6 +161,10 @@ impl Channel {
                     .hardware
                     .as_ref()
                     .is_some_and(|value| !HARDWARE.is_match(value))
+                || project
+                    .feed_alias
+                    .as_ref()
+                    .is_some_and(|address| !FEED_ALIAS.is_match(address))
             {
                 return Err(format!(
                     "AR260 project {:?} has a malformed field",
@@ -191,6 +205,14 @@ impl Channel {
         format!("{}/{}/appcast.xml", self.site.base_url, project.name)
     }
 
+    /// The address the installed apps ask.
+    fn feed_address(&self, project: &Project) -> String {
+        project
+            .feed_alias
+            .clone()
+            .unwrap_or_else(|| self.feed_url(project))
+    }
+
     fn archive_url(&self, project: &Project, tag: &str, hosting: Hosting) -> String {
         let archive = project.archive_name(tag);
         match hosting {
@@ -216,7 +238,10 @@ impl Project {
     }
 
     pub fn archive_name(&self, tag: &str) -> String {
-        self.archive.replace("{tag}", tag)
+        let version = tag.strip_prefix(self.tag_prefix.as_str()).unwrap_or(tag);
+        self.archive
+            .replace("{tag}", tag)
+            .replace("{version}", version)
     }
 
     fn key(&self) -> Result<VerifyingKey> {
@@ -303,7 +328,7 @@ pub fn check(
 
     let info: Info = plist::from_file(files.info)
         .map_err(|error| format!("AR262 cannot read the Info.plist of {name}: {error}"))?;
-    project.validate_app(&info, version, &channel.feed_url(project))?;
+    project.validate_app(&info, version, &channel.feed_address(project))?;
 
     let feed_with = |hosting| {
         let url = channel.archive_url(project, tag, hosting);
@@ -322,6 +347,7 @@ pub fn check(
         archive_url: channel.archive_url(project, tag, hosting),
         sha256,
         feed_sha256: format!("{:x}", Sha256::digest(&feed)),
+        feed_address: channel.feed_address(project),
         feed_version,
         action,
     };
@@ -435,6 +461,7 @@ mod tests {
                 bundle_id: "org.example.demo".into(),
                 public_key: STANDARD.encode(signer(1).verifying_key().to_bytes()),
                 hardware: Some("arm64".into()),
+                feed_alias: None,
             }],
         }
     }
@@ -449,6 +476,7 @@ mod tests {
         released: &'static [u8],
         bundle_id: &'static str,
         feed_url: &'static str,
+        alias: Option<&'static str>,
         current: Option<String>,
         hosting: Hosting,
     }
@@ -464,6 +492,7 @@ mod tests {
                 released: b"app",
                 bundle_id: "org.example.demo",
                 feed_url: "https://updates.example.org/demo/appcast.xml",
+                alias: None,
                 current: None,
                 hosting: Hosting::Release,
             }
@@ -485,7 +514,8 @@ mod tests {
             fs::write(path("app.zip"), self.archive).unwrap();
             let signature = STANDARD.encode(signer(self.seed).sign(self.signed).to_bytes());
             fs::write(path("edsig"), format!("{signature}\n")).unwrap();
-            let channel = channel();
+            let mut channel = channel();
+            channel.projects[0].feed_alias = self.alias.map(Into::into);
             let project = &channel.projects[0];
             let entries = [
                 ("CFBundleIdentifier", self.bundle_id),
@@ -590,6 +620,52 @@ mod tests {
         other_feed.feed_url = "https://demo.example.org/appcast.xml";
         other_feed.refused("SUFeedURL");
         Case::new("1.0.0", "1<2").refused("CFBundleVersion");
+    }
+
+    #[test]
+    fn an_app_may_ask_an_older_address() {
+        const OLD: &str = "https://updates.example.net/helper/appcast.xml";
+        let mut case = Case::new("1.0.0", "1");
+        case.feed_url = OLD;
+        case.refused("SUFeedURL");
+        case.alias = Some(OLD);
+        let (verdict, feed) = case.run().unwrap();
+        assert_eq!(verdict.feed_address, OLD);
+        // The feed itself names the place it really lives at.
+        assert!(feed.contains("<link>https://updates.example.org/demo/appcast.xml</link>"));
+        // A new app must not ask an address nobody redirects.
+        case.feed_url = "https://updates.example.org/demo/appcast.xml";
+        case.refused("SUFeedURL");
+        let mut channel = channel();
+        for alias in [
+            "http://example.net/appcast.xml",
+            "https://example.net/a b.xml",
+        ] {
+            channel.projects[0].feed_alias = Some(alias.into());
+            assert!(channel.validate().is_err(), "{alias}");
+        }
+    }
+
+    #[test]
+    fn an_archive_is_named_after_tag_or_version() {
+        let mut channel = channel();
+        for (archive, name) in [
+            ("Demo-{version}.dmg", Some("Demo-1.2.0.dmg")),
+            ("demo-{tag}.app.zip", Some("demo-v1.2.0.app.zip")),
+            ("Demo.dmg", None),
+            ("Demo-{version}.pkg", None),
+        ] {
+            channel.projects[0].archive = archive.into();
+            assert_eq!(channel.validate().is_ok(), name.is_some(), "{archive}");
+            if let Some(name) = name {
+                assert_eq!(channel.projects[0].archive_name("v1.2.0"), name);
+            }
+        }
+        channel.projects[0].archive = "demo-{tag}.zip".into();
+        channel.projects[0].app = "Demo Server.app".into();
+        assert!(channel.validate().is_ok());
+        channel.projects[0].app = "../Demo.app".into();
+        assert!(channel.validate().is_err());
     }
 
     #[test]

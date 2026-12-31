@@ -33,6 +33,8 @@ jobs:
     outputs:
       project: ${{ steps.request.outputs.project }}
       tag: ${{ steps.request.outputs.tag }}
+      tap_owner: ${{ steps.request.outputs.tap_owner }}
+      tap_name: ${{ steps.request.outputs.tap_name }}
       action: ${{ steps.compare.outputs.action }}
       verdict: ${{ steps.compare.outputs.verdict }}
     steps:
@@ -50,9 +52,11 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          target/release/apt-archive-tool homebrew-project \
-            --channel channels/homebrew.toml --project "$PROJECT" --tag "$TAG" > /dev/null
-          printf 'project=%s\ntag=%s\n' "$PROJECT" "$TAG" >> "$GITHUB_OUTPUT"
+          row=$(target/release/apt-archive-tool homebrew-project \
+            --channel channels/homebrew.toml --project "$PROJECT" --tag "$TAG")
+          tap=$(cut -f6 <<< "$row")
+          printf 'project=%s\ntag=%s\ntap_owner=%s\ntap_name=%s\n' \
+            "$PROJECT" "$TAG" "${tap%%/*}" "${tap##*/}" >> "$GITHUB_OUTPUT"
 
       - name: Compare
         id: compare
@@ -105,8 +109,8 @@ jobs:
         with:
           client-id: ${{ vars.HOMEBREW_APP_CLIENT_ID }}
           private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
-          owner: metaneutrons
-          repositories: homebrew-tap
+          owner: ${{ needs.check.outputs.tap_owner }}
+          repositories: ${{ needs.check.outputs.tap_name }}
           permission-contents: write
           permission-pull-requests: write
 
@@ -131,8 +135,8 @@ jobs:
         with:
           client-id: ${{ vars.HOMEBREW_APP_CLIENT_ID }}
           private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
-          owner: metaneutrons
-          repositories: homebrew-tap
+          owner: ${{ needs.check.outputs.tap_owner }}
+          repositories: ${{ needs.check.outputs.tap_name }}
           permission-contents: write
           permission-pull-requests: write
           permission-checks: read

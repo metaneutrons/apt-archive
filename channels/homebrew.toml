@@ -122,3 +122,26 @@ tag_prefix = "ruscore-v"
 formula = "ruscore"
 # macOS only.
 archives = 2
+
+# Its formulas live in a tap of their own.
+[[projects]]
+name = "snapdog"
+source_repo = "SnapDogRocks/snapdog"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+tap = "SnapDogRocks/homebrew-tap"
+formula = "snapdog"
+# macOS only; Linux has APT and the AUR.
+archives = 2
+
+[[projects]]
+name = "snapdog-client"
+source_repo = "SnapDogRocks/snapdog"
+release_workflow = ".github/workflows/release.yml"
+built_from = "tag"
+tag_prefix = "v"
+tap = "SnapDogRocks/homebrew-tap"
+formula = "snapdog-client"
+# macOS only; Linux has APT and the AUR.
+archives = 2

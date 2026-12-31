@@ -891,7 +891,7 @@ pub fn run() -> Result<()> {
                 project.built_from.git_ref(&tag),
                 project.formula,
                 project.cask.as_deref().unwrap_or("-"),
-                channel.tap.repository,
+                channel.tap(project),
                 channel.tap.branch
             );
         }

@@ -51,7 +51,7 @@ gh release view "$tag" -R "$source_repo" \
   --json tagName,isDraft,isPrerelease,assets > "$output/release.json" \
   || fail "cannot read release $tag of $source_repo"
 gh release download "$tag" -R "$source_repo" --pattern "$archive" \
-  --output "$output/archive.zip" || fail "$tag carries no $archive"
+  --output "$output/app-archive" || fail "$tag carries no $archive"
 gh release download "$tag" -R "$source_repo" --pattern "$archive.edsig" \
   --output "$output/archive.edsig" || fail "$tag carries no $archive.edsig"
 
@@ -62,13 +62,21 @@ commit=$(gh api "repos/$source_repo/commits/refs/tags/$tag" --jq .sha) \
 
 # Built by this workflow, on a hosted runner, from the commit the tag names
 # today. The Sparkle signature is checked separately and says who released it.
-gh attestation verify "$output/archive.zip" --repo "$source_repo" \
+gh attestation verify "$output/app-archive" --repo "$source_repo" \
   --signer-workflow "$source_repo/$workflow" --source-ref "$source_ref" \
   --source-digest "$commit" --deny-self-hosted-runners >/dev/null \
   || fail "the attestation of $archive does not match $tag"
 
-unzip -p "$output/archive.zip" "$app/Contents/Info.plist" > "$output/Info.plist" \
-  || fail "$archive carries no $app"
+case "$archive" in
+  *.zip) unzip -p "$output/app-archive" "$app/Contents/Info.plist" > "$output/Info.plist" ;;
+  *.dmg)
+    # The app lies in the root of the volume, whose name leads every path.
+    plist=$(7z l -ba -slt "$output/app-archive" | sed -n 's/^Path = //p' \
+      | awk -F/ -v app="$app" 'NF == 4 && $2 == app && $3 == "Contents" && $4 == "Info.plist"')
+    [[ -n "$plist" && "$plist" != *$'\n'* ]] || fail "$archive does not carry exactly one $app"
+    7z x -so -spd "$output/app-archive" "$plist" > "$output/Info.plist" ;;
+  *) false ;;
+esac || fail "$archive carries no $app"
 
 # Only a 404 means that there is no feed yet.
 status=$(curl --silent --show-error --max-time 30 --proto '=https' \
@@ -81,7 +89,7 @@ case "$status" in
 esac
 
 "$tool" sparkle-check --channel "$channel" --project "$project" --tag "$tag" \
-  --archive "$output/archive.zip" --signature "$output/archive.edsig" --hosting "$hosting" \
+  --archive "$output/app-archive" --signature "$output/archive.edsig" --hosting "$hosting" \
   --info "$output/Info.plist" --current-feed "$output/current.xml" \
   --feed "$output/appcast.xml" < "$output/release.json" > "$output/verdict.json" \
   || fail 'the update was refused'
@@ -92,11 +100,11 @@ diff -u --label public --label released "$current" "$output/appcast.xml" > "$out
 
 if [[ "$(jq -r .action "$output/verdict.json")" != unchanged ]]; then
   mkdir "$output/change"
-  cp "$output/archive.zip" "$output/appcast.xml" "$output/change/"
+  cp "$output/app-archive" "$output/appcast.xml" "$output/change/"
   jq -n --arg base "$base" --arg base_url "$base_url" --arg bucket "$bucket" \
     --arg account_id "$account_id" --arg hosting "$hosting" --slurpfile verdict "$output/verdict.json" \
     '{$base, $base_url, $bucket, $account_id, $hosting}
-     + ($verdict[0] | {project, tag, version, archive, archive_url, sha256, feed_sha256})' \
+     + ($verdict[0] | {project, tag, version, archive, archive_url, sha256, feed_sha256, feed_address})' \
     > "$output/change/plan.json"
 fi
 
