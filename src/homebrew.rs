@@ -3,8 +3,8 @@
 
 use crate::{
     channel::{
-        Action, NAME, PREFIX, REPOSITORY, Release, Source, Steps, Target, VERSION, WORKFLOW, order,
-        pattern, read_text,
+        Action, NAME, PREFIX, REPOSITORY, Release, Source, Steps, Target, ThirdParty, Versions,
+        WORKFLOW, order, pattern, read_text, third_party_files,
     },
     manifest::Result,
 };
@@ -45,6 +45,17 @@ pub struct Project {
     pub archives: usize,
     /// The macOS app, for a project that has one.
     pub cask: Option<String>,
+    #[serde(default)]
+    pub versions: Versions,
+    pub third_party: Option<ThirdParty>,
+}
+
+/// What a formula says about the files it installs.
+struct Contents {
+    tag: String,
+    /// File name to SHA-256 of the released archives.
+    archives: BTreeMap<String, String>,
+    third_party: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,9 +95,12 @@ static BRANCH: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[a-z0-9][a-z0-9-]*$
 // A statement, so that a URL inside a test block's strings does not count.
 static URL_STATEMENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*url\b"));
 static URL: LazyLock<Regex> = LazyLock::new(|| pattern(r##"^\s*url "([^"#]+)"$"##));
+// Keeps Homebrew from unpacking the file. Only a third party's file needs that.
+static PACKED_URL: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r##"^\s*url "([^"#]+)", using: :nounzip$"##));
 static SHA_STATEMENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*sha256\b"));
 static VERSION_STATEMENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*version\b"));
-static CASK_VERSION: LazyLock<Regex> = LazyLock::new(|| pattern(r##"^\s*version "([^"#]+)"$"##));
+static STATED_VERSION: LazyLock<Regex> = LazyLock::new(|| pattern(r##"^\s*version "([^"#]+)"$"##));
 static SHA: LazyLock<Regex> = LazyLock::new(|| pattern(r#"^\s*sha256 "([0-9a-f]{64})"$"#));
 
 impl Channel {
@@ -114,6 +128,10 @@ impl Channel {
                 || !WORKFLOW.is_match(&project.release_workflow)
                 || !PREFIX.is_match(&project.tag_prefix)
                 || project.archives == 0
+                || project
+                    .third_party
+                    .as_ref()
+                    .is_some_and(|folder| !folder.is_valid())
                 || project
                     .cask
                     .as_ref()
@@ -163,11 +181,12 @@ impl Channel {
 impl Project {
     pub fn version<'a>(&self, tag: &'a str) -> Result<&'a str> {
         tag.strip_prefix(self.tag_prefix.as_str())
-            .filter(|version| VERSION.is_match(version))
+            .filter(|version| self.versions.accepts(version))
             .ok_or_else(|| {
                 format!(
-                    "AR201 tag {tag:?} is not {}<major>.<minor>.<patch>",
-                    self.tag_prefix
+                    "AR201 tag {tag:?} is not {}{}",
+                    self.tag_prefix,
+                    self.versions.form()
                 )
             })
     }
@@ -181,21 +200,37 @@ impl Project {
             .ok_or_else(|| format!("AR202 {url} is not a release of this project"))
     }
 
-    /// The archives a formula installs from: file name to SHA-256, all from one tag.
-    fn archives(&self, text: &str) -> Result<(String, BTreeMap<String, String>)> {
+    /// The file a url statement names, which is no release asset.
+    fn third_party_file<'a>(&self, line: &'a str) -> Option<&'a str> {
+        let folder = self.third_party.as_ref()?;
+        let url = PACKED_URL.captures(line).or_else(|| URL.captures(line))?;
+        let url = url.get(1)?.as_str();
+        folder.holds(url).then_some(url)
+    }
+
+    /// The archives a formula installs from, all from one tag.
+    fn contents(&self, text: &str) -> Result<Contents> {
         let mut tags = BTreeSet::new();
         let mut archives = BTreeMap::new();
+        let mut third_party = BTreeSet::new();
         let mut pending: Option<String> = None;
         for line in text.lines() {
             if URL_STATEMENT.is_match(line) {
-                let url = URL
-                    .captures(line)
-                    .ok_or_else(|| format!("AR202 unreadable url statement: {line:?}"))?;
-                let (tag, name) = self.asset(&url[1])?;
+                let name = if let Some(url) = self.third_party_file(line) {
+                    third_party.insert(url.to_string());
+                    url
+                } else {
+                    let url = URL
+                        .captures(line)
+                        .and_then(|url| url.get(1))
+                        .ok_or_else(|| format!("AR202 unreadable url statement: {line:?}"))?;
+                    let (tag, name) = self.asset(url.as_str())?;
+                    tags.insert(tag.to_string());
+                    name
+                };
                 if let Some(name) = pending.replace(name.to_string()) {
                     return Err(format!("AR202 {name} carries no sha256"));
                 }
-                tags.insert(tag.to_string());
             } else if SHA_STATEMENT.is_match(line) {
                 let sha = SHA
                     .captures(line)
@@ -217,7 +252,14 @@ impl Project {
                 tags.len()
             ));
         }
-        Ok((tags.pop_first().expect("exactly one tag"), archives))
+        // Nobody but the project vouches for these, so they are counted apart
+        // from the archives, whose checksums the release confirms.
+        archives.retain(|name, _| !third_party.contains(name));
+        Ok(Contents {
+            tag: tags.pop_first().expect("exactly one tag"),
+            archives,
+            third_party: third_party.len(),
+        })
     }
 
     fn formula(&self, tag: &str, digests: &BTreeMap<&str, &str>, path: &Path) -> Result<Checked> {
@@ -226,9 +268,29 @@ impl Project {
         if opening(&checked.text) != Some(class.as_str()) {
             return Err(format!("AR202 the formula does not start with {class:?}"));
         }
-        let (named_tag, archives) = self.archives(&checked.text)?;
+        let Contents {
+            tag: named_tag,
+            archives,
+            third_party,
+        } = self.contents(&checked.text)?;
         if named_tag != tag {
             return Err(format!("AR202 the formula of {tag} installs {named_tag}"));
+        }
+        third_party_files(self.third_party.as_ref(), third_party)
+            .map_err(|error| format!("AR202 the formula {error}"))?;
+        // Homebrew reads most versions from the URL, so this is optional.
+        let version = self.version(tag)?;
+        for line in checked
+            .text
+            .lines()
+            .filter(|l| VERSION_STATEMENT.is_match(l))
+        {
+            if STATED_VERSION
+                .captures(line)
+                .is_none_or(|v| &v[1] != version)
+            {
+                return Err(format!("AR202 the formula of {tag} says {:?}", line.trim()));
+            }
         }
         if archives.len() != self.archives {
             return Err(format!(
@@ -260,7 +322,7 @@ impl Project {
                 _ => Err(format!("AR202 the cask does not state exactly one {what}")),
             }
         };
-        let version = one(&VERSION_STATEMENT, &CASK_VERSION, "version")?;
+        let version = one(&VERSION_STATEMENT, &STATED_VERSION, "version")?;
         let sha = one(&SHA_STATEMENT, &SHA, "sha256")?;
         let url = one(&URL_STATEMENT, &URL, "url")?;
         let (tag, name) = self.asset(&url)?;
@@ -329,7 +391,7 @@ pub fn check(
         files.tap_formula,
         |text| {
             project
-                .version(&project.archives(text)?.0)
+                .version(&project.contents(text)?.tag)
                 .map(str::to_string)
         },
     )?;
@@ -426,6 +488,147 @@ mod tests {
             formula: "demo-cli".into(),
             archives: 2,
             cask: None,
+            versions: Versions::Semantic,
+            third_party: None,
+        }
+    }
+
+    /// Checks a dated formula with a file of a third party.
+    fn run_dated(
+        revision: u32,
+        edit: impl Fn(String) -> String,
+        tap: Option<&str>,
+    ) -> Result<Verdict> {
+        let version = format!("20260529-r{revision}");
+        let text = edit(dated(&version));
+        let mut project = project();
+        project.versions = Versions::DateRevision;
+        project.third_party = Some(
+            toml::Value::from("https://sdk.example.org/files/")
+                .try_into()
+                .unwrap(),
+        );
+        let folder = TempDir::new().unwrap();
+        let (new, old) = (folder.path().join("new"), folder.path().join("old"));
+        fs::write(&new, &text).unwrap();
+        if let Some(tap) = tap {
+            fs::write(&old, tap).unwrap();
+        }
+        let files = Files {
+            formula: &new,
+            tap_formula: &old,
+            cask: None,
+        };
+        check(
+            &project,
+            &format!("v{version}"),
+            &release(&version, &text),
+            &files,
+        )
+    }
+
+    fn dated(version: &str) -> String {
+        formula(version, 'b')
+            .replacen("\n", &format!("\n  version \"{version}\"\n"), 1)
+            .replace("  test do", &format!(
+                "  resource \"sdk\" do\n    url \"https://sdk.example.org/files/sdk.lha\", using: :nounzip\n    \
+                 sha256 \"{}\"\n  end\n  test do", "e".repeat(64)))
+    }
+
+    #[test]
+    fn follows_dates_and_revisions() {
+        let action = |tap: Option<&str>| run_dated(10, |text| text, tap).unwrap().action;
+        assert_eq!(action(None), Action::Create);
+        assert_eq!(action(Some(&dated("20260529-r10"))), Action::Unchanged);
+        // Numeric, not alphabetic: r10 follows r9, and a newer date wins.
+        assert_eq!(action(Some(&dated("20260529-r9"))), Action::Update);
+        assert_eq!(action(Some(&dated("20260101-r11"))), Action::Update);
+        refused(
+            run_dated(10, |text| text, Some(&dated("20260530-r1"))),
+            "AR203",
+            "older",
+        );
+        for tag in [
+            "v20260529",
+            "v20260529-r0",
+            "v20260529-4",
+            "v2026-r4",
+            "v1.0.0",
+        ] {
+            assert!(!Versions::DateRevision.accepts(&tag[1..]), "{tag}");
+        }
+        refused(
+            run("20260529-r4", "", &release("20260529-r4", ""), None),
+            "AR201",
+            "<major>",
+        );
+    }
+
+    #[test]
+    fn accepts_one_third_party_file_from_the_declared_folder_only() {
+        let of = |from: &'static str, to: &'static str| {
+            run_dated(4, move |text| text.replace(from, to), None)
+        };
+        assert!(of("nothing", "changes").is_ok());
+        refused(
+            of("sdk.example.org", "sdk.example.com"),
+            "AR202",
+            "unreadable url",
+        );
+        refused(
+            of("/files/sdk.lha", "/files/../sdk.lha"),
+            "AR202",
+            "unreadable url",
+        );
+        refused(of(":nounzip", ":git"), "AR202", "unreadable url");
+        refused(
+            of(
+                "https://sdk.example.org/files/sdk.lha\", using: :nounzip",
+                "https://sdk.example.com/x\"",
+            ),
+            "AR202",
+            "not a release",
+        );
+        refused(
+            of(
+                "  test do",
+                "  url \"https://sdk.example.org/files/b\"\n  sha256 \"0000000000000000000000000000000000000000000000000000000000000000\"\n  test do",
+            ),
+            "AR202",
+            "names 2 third party files",
+        );
+        refused(
+            run_dated(
+                4,
+                |text| {
+                    text.lines()
+                        .filter(|l| !l.contains("sdk.") && !l.contains("eeee"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                },
+                None,
+            ),
+            "AR202",
+            "names 0 third party files",
+        );
+        refused(
+            run_dated(4, |text| text.replace(&"e".repeat(64), "no_check"), None),
+            "AR202",
+            "unreadable sha256",
+        );
+        refused(
+            of("version \"20260529-r4\"", "version \"20260529-r5\""),
+            "AR202",
+            "says",
+        );
+        for folder in [
+            "http://a.example/",
+            "https://a.example/x",
+            "https://github.com/a/",
+            "https://*/",
+        ] {
+            let folder: ThirdParty = toml::Value::from(folder).try_into().unwrap();
+            assert!(!folder.is_valid(), "{folder:?}");
         }
     }
 

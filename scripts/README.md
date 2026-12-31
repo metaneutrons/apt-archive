@@ -110,6 +110,15 @@ installs has to belong to the same release with the released SHA-256. An older
 version, or a different formula for the version already in the tap, is refused.
 A project with a macOS app also declares its `cask`. It is checked the same way,
 and formula and cask reach the tap in one pull request.
+
+Two settings exist for projects that follow somebody else's releases.
+`versions = "date-revision"` accepts tags such as `v20260529-r4` instead of
+`v1.2.3`. `third_party` names a folder on another server from which the package
+fetches exactly one file that the project must not distribute. Its checksum has to
+be pinned, but no release confirms it: the project vouches for it, and Homebrew and
+makepkg check it on the user's machine. Both settings also apply to the AUR, where
+the date becomes pkgver and the revision pkgrel.
+
 The result is `create`, `update` or `unchanged`, plus the exact difference.
 
 ## Homebrew publication
