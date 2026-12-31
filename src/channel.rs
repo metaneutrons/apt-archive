@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, fs, path::Path, sync::LazyLock};
 
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Release {
     #[serde(rename = "tagName")]
     pub tag_name: String,
@@ -23,7 +23,7 @@ pub struct Release {
     pub assets: Vec<Asset>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Asset {
     pub name: String,
     pub digest: Option<String>,

@@ -6,6 +6,7 @@ use crate::{
         Action, NAME, PREFIX, REPOSITORY, Release, Source, Steps, Target, VERSION, WORKFLOW, order,
         pattern, read_text,
     },
+    handover,
     manifest::Result,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -30,6 +31,8 @@ pub struct Site {
     pub base_url: String,
     pub bucket: String,
     pub account_id: String,
+    /// The private bucket where projects outside GitHub leave their releases.
+    pub inbox: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -37,8 +40,11 @@ pub struct Site {
 pub struct Project {
     pub name: String,
     pub source_repo: String,
-    pub release_workflow: String,
-    pub built_from: Source,
+    /// The workflow whose attestation GitHub issues, for a project hosted there.
+    pub release_workflow: Option<String>,
+    pub built_from: Option<Source>,
+    /// The key that signs what a project hosted elsewhere hands over.
+    pub handover_key: Option<String>,
     pub tag_prefix: String,
     pub archive: String,
     pub app: String,
@@ -48,6 +54,19 @@ pub struct Project {
     /// The address the installed apps ask, if it is an older one that redirects
     /// to the feed of this site.
     pub feed_alias: Option<String>,
+}
+
+/// Where the hub gets a release from, and what vouches for it.
+#[derive(Clone, Debug)]
+pub enum Origin<'a> {
+    Github {
+        workflow: &'a str,
+        built_from: Source,
+    },
+    Handover {
+        key: VerifyingKey,
+        inbox: &'a str,
+    },
 }
 
 /// Where installed apps download the archive. A public GitHub release already
@@ -142,6 +161,11 @@ impl Channel {
         if !BASE_URL.is_match(&self.site.base_url)
             || !BUCKET.is_match(&self.site.bucket)
             || !ACCOUNT.is_match(&self.site.account_id)
+            || self
+                .site
+                .inbox
+                .as_ref()
+                .is_some_and(|name| !BUCKET.is_match(name) || *name == self.site.bucket)
         {
             return Err("AR260 the site has a malformed field".into());
         }
@@ -152,7 +176,6 @@ impl Channel {
         for project in &self.projects {
             if !NAME.is_match(&project.name)
                 || !REPOSITORY.is_match(&project.source_repo)
-                || !WORKFLOW.is_match(&project.release_workflow)
                 || !PREFIX.is_match(&project.tag_prefix)
                 || !ARCHIVE.is_match(&project.archive)
                 || !APP.is_match(&project.app)
@@ -172,6 +195,7 @@ impl Channel {
                 ));
             }
             project.key()?;
+            self.origin(project)?;
             if !names.insert(&project.name) {
                 return Err(format!(
                     "AR260 project {:?} is declared twice",
@@ -187,6 +211,33 @@ impl Channel {
             .iter()
             .find(|project| project.name == name)
             .ok_or_else(|| format!("AR260 project {name:?} is not declared"))
+    }
+
+    pub fn origin<'a>(&'a self, project: &'a Project) -> Result<Origin<'a>> {
+        let origin = match (
+            &project.release_workflow,
+            project.built_from,
+            &project.handover_key,
+        ) {
+            (Some(workflow), Some(built_from), None) if WORKFLOW.is_match(workflow) => {
+                Some(Origin::Github {
+                    workflow,
+                    built_from,
+                })
+            }
+            // One key for both would let a leaked update key vouch for itself.
+            (None, None, Some(key)) if *key != project.public_key => handover::key(key)
+                .zip(self.site.inbox.as_deref())
+                .map(|(key, inbox)| Origin::Handover { key, inbox }),
+            _ => None,
+        };
+        origin.ok_or_else(|| {
+            format!(
+                "AR260 project {:?} needs either release_workflow and built_from, or its own \
+                 handover_key and an inbox",
+                project.name
+            )
+        })
     }
 
     pub fn target<'a>(&self, project: &'a Project) -> Target<'a> {
@@ -293,6 +344,9 @@ pub fn check(
     release: &Release,
     files: &Files<'_>,
 ) -> Result<(Verdict, String)> {
+    if matches!(channel.origin(project)?, Origin::Handover { .. }) && hosting == Hosting::Release {
+        return Err("AR262 nobody can download a release that was handed over".into());
+    }
     let version = project.version(tag)?;
     let digests = release.digests(tag)?;
     let name = project.archive_name(tag);
@@ -403,6 +457,15 @@ fn render(
     length: usize,
     archive_url: &str,
 ) -> String {
+    // The release page of a private forge is of no use to anybody else.
+    let link = if project.handover_key.is_some() {
+        String::new()
+    } else {
+        format!(
+            "\n      <link>https://github.com/{}/releases/tag/{tag}</link>",
+            project.source_repo
+        )
+    };
     let hardware = project.hardware.as_ref().map_or(String::new(), |value| {
         format!("\n      <sparkle:hardwareRequirements>{value}</sparkle:hardwareRequirements>")
     });
@@ -413,8 +476,7 @@ fn render(
     <title>{name} updates</title>
     <link>{feed_url}</link>
     <item>
-      <title>Version {version}</title>
-      <link>https://github.com/{repo}/releases/tag/{tag}</link>
+      <title>Version {version}</title>{link}
       <sparkle:version>{build}</sparkle:version>
       <sparkle:shortVersionString>{version}</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>{system}</sparkle:minimumSystemVersion>{hardware}
@@ -426,7 +488,6 @@ fn render(
         name = project.name,
         feed_url = channel.feed_url(project),
         version = info.version,
-        repo = project.source_repo,
         build = info.build,
         system = info.minimum_system,
     )
@@ -439,8 +500,16 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use tempfile::TempDir;
 
+    const SITE: &str = "https://updates.example.org/demo/demo-v1.0.0.app.zip";
+
     fn signer(seed: u8) -> SigningKey {
         SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn hand_over(project: &mut Project) {
+        project.release_workflow = None;
+        project.built_from = None;
+        project.handover_key = Some(STANDARD.encode(signer(9).verifying_key().to_bytes()));
     }
 
     fn channel() -> Channel {
@@ -449,12 +518,14 @@ mod tests {
                 base_url: "https://updates.example.org".into(),
                 bucket: "updates".into(),
                 account_id: "a".repeat(32),
+                inbox: Some("inbox".into()),
             },
             projects: vec![Project {
                 name: "demo".into(),
                 source_repo: "owner/demo".into(),
-                release_workflow: ".github/workflows/release.yml".into(),
-                built_from: Source::Tag,
+                release_workflow: Some(".github/workflows/release.yml".into()),
+                built_from: Some(Source::Tag),
+                handover_key: None,
                 tag_prefix: "v".into(),
                 archive: "demo-{tag}.app.zip".into(),
                 app: "Demo.app".into(),
@@ -479,6 +550,7 @@ mod tests {
         alias: Option<&'static str>,
         current: Option<String>,
         hosting: Hosting,
+        handed_over: bool,
     }
 
     impl Case {
@@ -495,6 +567,7 @@ mod tests {
                 alias: None,
                 current: None,
                 hosting: Hosting::Release,
+                handed_over: false,
             }
         }
 
@@ -516,6 +589,9 @@ mod tests {
             fs::write(path("edsig"), format!("{signature}\n")).unwrap();
             let mut channel = channel();
             channel.projects[0].feed_alias = self.alias.map(Into::into);
+            if self.handed_over {
+                hand_over(&mut channel.projects[0]);
+            }
             let project = &channel.projects[0];
             let entries = [
                 ("CFBundleIdentifier", self.bundle_id),
@@ -581,7 +657,6 @@ mod tests {
     fn announces_the_release_asset_unless_the_site_must_serve_it() {
         const RELEASE: &str =
             "https://github.com/owner/demo/releases/download/v1.0.0/demo-v1.0.0.app.zip";
-        const SITE: &str = "https://updates.example.org/demo/demo-v1.0.0.app.zip";
         let (public, public_feed) = Case::new("1.0.0", "1").run().unwrap();
         assert_eq!(public.archive_url, RELEASE);
         assert!(public_feed.contains(&format!(r#"url="{RELEASE}" length="3""#)));
@@ -704,5 +779,56 @@ mod tests {
         let mut broken = channel;
         broken.projects[0].public_key = "AAAA".into();
         assert!(broken.validate().is_err());
+    }
+
+    #[test]
+    fn a_handed_over_app_is_served_from_the_site_only() {
+        let mut case = Case::new("1.0.0", "1");
+        case.handed_over = true;
+        assert!(case.run().unwrap_err().starts_with("AR262"));
+        let (verdict, feed) = case.on_the_site().run().unwrap();
+        assert_eq!(verdict.archive_url, SITE);
+        assert!(!feed.contains("github.com"), "{feed}");
+    }
+
+    #[test]
+    fn a_project_has_exactly_one_origin() {
+        let handover = STANDARD.encode(signer(9).verifying_key().to_bytes());
+        let with = |workflow: Option<&str>, built_from, key: Option<&str>, inbox: Option<&str>| {
+            let mut channel = channel();
+            channel.site.inbox = inbox.map(Into::into);
+            let project = &mut channel.projects[0];
+            project.release_workflow = workflow.map(Into::into);
+            project.built_from = built_from;
+            project.handover_key = key.map(Into::into);
+            channel
+        };
+        let workflow = Some(".github/workflows/release.yml");
+        let key = Some(handover.as_str());
+        let update_key = channel().projects[0].public_key.clone();
+
+        let channel = with(None, None, key, Some("inbox"));
+        channel.validate().unwrap();
+        assert!(matches!(
+            channel.origin(&channel.projects[0]).unwrap(),
+            Origin::Handover { inbox: "inbox", .. }
+        ));
+        for (wrong, channel) in [
+            (
+                "both",
+                with(workflow, Some(Source::Tag), key, Some("inbox")),
+            ),
+            ("neither", with(None, None, None, Some("inbox"))),
+            ("half", with(workflow, None, None, None)),
+            ("no inbox", with(None, None, key, None)),
+            ("public inbox", with(None, None, key, Some("updates"))),
+            ("bad key", with(None, None, Some("AAAA"), Some("inbox"))),
+            (
+                "update key",
+                with(None, None, Some(&update_key), Some("inbox")),
+            ),
+        ] {
+            assert!(channel.validate().is_err(), "{wrong}");
+        }
     }
 }

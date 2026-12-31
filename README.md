@@ -102,6 +102,8 @@ satisfies the form of the check and not its purpose.
 domains/
   metaneutrons.cc/manifest.toml   projects, bucket, subkey, base URL
   snapdog.cc/manifest.toml
+request/                          action: a project asks for a publication
+handover/                         action: a project outside GitHub delivers its release
 scripts/                          renderer, fetch, sign, publish, verify
 src/                              single Rust implementation and contract tests
 ```

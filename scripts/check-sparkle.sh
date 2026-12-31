@@ -2,9 +2,11 @@
 # Checks what a project's release would change in its Sparkle feed, and writes
 # nothing outside the given output directory.
 #
-#   check-sparkle.sh --project <name> --tag <tag> --output-dir <new directory>
+#   check-sparkle.sh --project <name> --tag <tag> --output-dir <new directory> \
+#     [--handover-dir <directory>]
 #
-# It needs a GH_TOKEN with public read access and no publication credential.
+# It needs a GH_TOKEN with public read access and no publication credential. A
+# project outside GitHub needs the directory of fetch-handover.sh instead.
 # The app is never started. Afterwards the directory holds the verdict, the
 # exact difference to the public feed and, for a change, change/ with all that
 # publish-sparkle.sh needs.
@@ -12,13 +14,14 @@ set -euo pipefail
 
 fail() { printf '::error::AR270 %s\n' "$*" >&2; exit 1; }
 
-project=''; tag=''; output=''
+project=''; tag=''; output=''; handover=''
 while (($#)); do
   [[ $# -ge 2 && -n "$2" ]] || fail "$1 requires a value"
   case "$1" in
     --project)    project=$2 ;;
     --tag)        tag=$2 ;;
     --output-dir) output=$2 ;;
+    --handover-dir) handover=$2 ;;
     *) fail "unknown argument: $1" ;;
   esac
   shift 2
@@ -37,35 +40,47 @@ channel="$root/channels/sparkle.toml"
 # Validates project and tag before either reaches gh.
 row=$("$tool" sparkle-project --channel "$channel" --project "$project" --tag "$tag") \
   || fail 'the request does not match the channel manifest'
-IFS=$'\t' read -r source_repo workflow source_ref archive app base_url bucket account_id <<< "$row"
+IFS=$'\t' read -r source_repo workflow source_ref archive app base_url bucket account_id inbox <<< "$row"
 
 mkdir -p "$output"
-# Everybody can download the assets of a public repository, so its archive is
-# not copied. Anything but a clear answer ends the run.
-case "$(gh api "repos/$source_repo" --jq .private)" in
-  false) hosting=release ;;
-  true)  hosting=site ;;
-  *) fail "cannot tell whether $source_repo is public" ;;
-esac
-gh release view "$tag" -R "$source_repo" \
-  --json tagName,isDraft,isPrerelease,assets > "$output/release.json" \
-  || fail "cannot read release $tag of $source_repo"
-gh release download "$tag" -R "$source_repo" --pattern "$archive" \
-  --output "$output/app-archive" || fail "$tag carries no $archive"
-gh release download "$tag" -R "$source_repo" --pattern "$archive.edsig" \
-  --output "$output/archive.edsig" || fail "$tag carries no $archive.edsig"
+if [[ "$inbox" != - ]]; then
+  [[ -d "$handover" ]] || fail "$project is handed over; --handover-dir is required"
+  # Vouched for by the project's handover key, and by nobody else.
+  "$tool" handover-check --channel "$channel" --project "$project" --tag "$tag" \
+    --statement "$handover/handover.json" --signature "$handover/handover.json.sig" \
+    > "$output/release.json" || fail 'the handover was refused'
+  hosting=site
+  cp "$handover/$archive" "$output/app-archive"
+  cp "$handover/$archive.edsig" "$output/archive.edsig"
+else
+  [[ -z "$handover" ]] || fail "$project is not handed over"
+  # Everybody can download the assets of a public repository, so its archive is
+  # not copied. Anything but a clear answer ends the run.
+  case "$(gh api "repos/$source_repo" --jq .private)" in
+    false) hosting=release ;;
+    true)  hosting=site ;;
+    *) fail "cannot tell whether $source_repo is public" ;;
+  esac
+  gh release view "$tag" -R "$source_repo" \
+    --json tagName,isDraft,isPrerelease,assets > "$output/release.json" \
+    || fail "cannot read release $tag of $source_repo"
+  gh release download "$tag" -R "$source_repo" --pattern "$archive" \
+    --output "$output/app-archive" || fail "$tag carries no $archive"
+  gh release download "$tag" -R "$source_repo" --pattern "$archive.edsig" \
+    --output "$output/archive.edsig" || fail "$tag carries no $archive.edsig"
 
-# An annotated tag resolves to a tag object; the commits endpoint peels it.
-commit=$(gh api "repos/$source_repo/commits/refs/tags/$tag" --jq .sha) \
-  || fail "cannot resolve $tag"
-[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "$tag does not resolve to a commit"
+  # An annotated tag resolves to a tag object; the commits endpoint peels it.
+  commit=$(gh api "repos/$source_repo/commits/refs/tags/$tag" --jq .sha) \
+    || fail "cannot resolve $tag"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "$tag does not resolve to a commit"
 
-# Built by this workflow, on a hosted runner, from the commit the tag names
-# today. The Sparkle signature is checked separately and says who released it.
-gh attestation verify "$output/app-archive" --repo "$source_repo" \
-  --signer-workflow "$source_repo/$workflow" --source-ref "$source_ref" \
-  --source-digest "$commit" --deny-self-hosted-runners >/dev/null \
-  || fail "the attestation of $archive does not match $tag"
+  # Built by this workflow, on a hosted runner, from the commit the tag names
+  # today. The Sparkle signature is checked separately and says who released it.
+  gh attestation verify "$output/app-archive" --repo "$source_repo" \
+    --signer-workflow "$source_repo/$workflow" --source-ref "$source_ref" \
+    --source-digest "$commit" --deny-self-hosted-runners >/dev/null \
+    || fail "the attestation of $archive does not match $tag"
+fi
 
 case "$archive" in
   *.zip) unzip -p "$output/app-archive" "$app/Contents/Info.plist" > "$output/Info.plist" ;;

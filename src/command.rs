@@ -1,5 +1,5 @@
 use crate::{
-    archive, aur, channel, crates_io, handoff, homebrew,
+    archive, aur, channel, crates_io, handoff, handover, homebrew,
     manifest::{Manifest, Result},
     receipt, registry, release_time, snapshot, sparkle,
 };
@@ -302,6 +302,19 @@ enum Commands {
         project: String,
         #[arg(long)]
         tag: String,
+    },
+    /// Checks what a project outside GitHub handed over, and prints the release.
+    HandoverCheck {
+        #[arg(long)]
+        channel: PathBuf,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        tag: String,
+        #[arg(long)]
+        statement: PathBuf,
+        #[arg(long)]
+        signature: PathBuf,
     },
     /// Compares a released app with its release (stdin) and the public feed.
     SparkleCheck {
@@ -830,16 +843,41 @@ pub fn run() -> Result<()> {
             let channel = sparkle::Channel::load(&channel)?;
             let project = channel.project(&project)?;
             project.version(&tag)?;
+            // A dash, because the shell merges empty columns.
+            let (workflow, git_ref, inbox) = match channel.origin(project)? {
+                sparkle::Origin::Github {
+                    workflow,
+                    built_from,
+                } => (workflow, built_from.git_ref(&tag), "-"),
+                sparkle::Origin::Handover { inbox, .. } => ("-", "-".into(), inbox),
+            };
             println!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{workflow}\t{git_ref}\t{}\t{}\t{}\t{}\t{}\t{inbox}",
                 project.source_repo,
-                project.release_workflow,
-                project.built_from.git_ref(&tag),
                 project.archive_name(&tag),
                 project.app,
                 channel.site.base_url,
                 channel.site.bucket,
                 channel.site.account_id
+            );
+        }
+        Commands::HandoverCheck {
+            channel,
+            project,
+            tag,
+            statement,
+            signature,
+        } => {
+            let channel = sparkle::Channel::load(&channel)?;
+            let project = channel.project(&project)?;
+            let sparkle::Origin::Handover { key, .. } = channel.origin(project)? else {
+                return Err(format!("AR350 {} hands nothing over", project.name));
+            };
+            let release = handover::release(&statement, &signature, &key, &project.name, &tag)?;
+            println!(
+                "{}",
+                serde_json::to_string(&release)
+                    .map_err(|error| format!("AR350 cannot encode the release: {error}"))?
             );
         }
         Commands::SparkleCheck {

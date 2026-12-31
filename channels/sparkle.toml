@@ -10,6 +10,10 @@
 base_url = "https://updates.metaneutrons.cc"
 bucket = "metaneutrons-updates"
 account_id = "75c542b89c574c484445811558435ba7"
+# Private bucket where a project outside GitHub leaves its release. Such a
+# project declares handover_key, the public half of the key that signs what it
+# hands over, instead of release_workflow and built_from.
+inbox = "release-inbox"
 
 [[projects]]
 name = "devknx"

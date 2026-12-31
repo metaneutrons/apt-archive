@@ -6,6 +6,7 @@ set -euo pipefail
 
 fail() { printf '::error::AR290 %s\n' "$*" >&2; exit 1; }
 
+command -v gh >/dev/null || fail 'gh is missing on this runner'
 hub=repos/metaneutrons/release-hub/actions
 inputs=(-f "inputs[project]=$PROJECT")
 case "$CHANNEL" in
