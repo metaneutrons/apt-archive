@@ -29,8 +29,6 @@ runs:
     - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       id: token
       with:
-        # Another forge would name its own address here.
-        github-api-url: https://api.github.com
         client-id: ${{ inputs.client-id }}
         private-key: ${{ inputs.private-key }}
         owner: metaneutrons
@@ -40,8 +38,7 @@ runs:
       env:
         DISPATCH_TOKEN: ${{ steps.token.outputs.token }}
         # Watching can outlast the hour the App token lives. The runs are public.
-        # The token of another forge means nothing to GitHub.
-        GH_TOKEN: ${{ github.server_url == 'https://github.com' && github.token || steps.token.outputs.token }}
+        GH_TOKEN: ${{ github.token }}
         CHANNEL: ${{ inputs.channel }}
         PROJECT: ${{ inputs.project }}
         TAG: ${{ inputs.tag }}
