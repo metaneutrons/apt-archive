@@ -25,14 +25,81 @@ concurrency:
   queue: max
 
 jobs:
-  # Reads a foreign archive, so this job holds no credential.
-  check:
-    name: Check the app against release and feed
+  request:
+    name: Validate the request
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       project: ${{ steps.request.outputs.project }}
       tag: ${{ steps.request.outputs.tag }}
+      archive: ${{ steps.request.outputs.archive }}
+      account_id: ${{ steps.request.outputs.account_id }}
+      inbox: ${{ steps.request.outputs.inbox }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the pinned Rust archive tool
+        run: cargo build --release --locked
+
+      - name: Look the project up
+        id: request
+        env:
+          PROJECT: ${{ inputs.project }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          row=$(target/release/apt-archive-tool sparkle-project \
+            --channel channels/sparkle.toml --project "$PROJECT" --tag "$TAG")
+          IFS=$'\t' read -r _ _ _ archive _ _ _ account_id inbox <<< "$row"
+          [[ "$inbox" != - ]] || inbox=''
+          printf '%s\n' "project=$PROJECT" "tag=$TAG" "archive=$archive" \
+            "account_id=$account_id" "inbox=$inbox" >> "$GITHUB_OUTPUT"
+
+  # Only for a project on a forge the hub cannot reach. Copies files and looks
+  # into none of them, because this job holds the credential that reads the inbox.
+  fetch:
+    name: Take the release out of the inbox
+    needs: request
+    if: needs.request.outputs.inbox != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-inbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch
+        env:
+          PROJECT: ${{ needs.request.outputs.project }}
+          TAG: ${{ needs.request.outputs.tag }}
+          ARCHIVE: ${{ needs.request.outputs.archive }}
+          ACCOUNT_ID: ${{ needs.request.outputs.account_id }}
+          INBOX: ${{ needs.request.outputs.inbox }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          scripts/fetch-handover.sh --account "$ACCOUNT_ID" --bucket "$INBOX" \
+            --project "$PROJECT" --tag "$TAG" --archive "$ARCHIVE" --output-dir handover
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: handover
+          path: handover
+          if-no-files-found: error
+          retention-days: 7
+
+  # Reads a foreign archive, so this job holds no credential.
+  check:
+    name: Check the app against release and feed
+    needs: [request, fetch]
+    # Runs after a failed fetch too and fails there, so that the receipt says so.
+    if: ${{ !cancelled() && needs.request.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
       action: ${{ steps.compare.outputs.action }}
       verdict: ${{ steps.compare.outputs.verdict }}
     steps:
@@ -43,27 +110,25 @@ jobs:
       - name: Build the pinned Rust archive tool
         run: cargo build --release --locked
 
-      - name: Validate the request
-        id: request
-        env:
-          PROJECT: ${{ inputs.project }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          target/release/apt-archive-tool sparkle-project \
-            --channel channels/sparkle.toml --project "$PROJECT" --tag "$TAG" > /dev/null
-          printf 'project=%s\ntag=%s\n' "$PROJECT" "$TAG" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.request.outputs.inbox != ''
+        with:
+          name: handover
+          path: handover
 
       - name: Compare
         id: compare
         env:
           GH_TOKEN: ${{ github.token }}
-          PROJECT: ${{ steps.request.outputs.project }}
-          TAG: ${{ steps.request.outputs.tag }}
+          PROJECT: ${{ needs.request.outputs.project }}
+          TAG: ${{ needs.request.outputs.tag }}
+          INBOX: ${{ needs.request.outputs.inbox }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/sparkle"
-          scripts/check-sparkle.sh --project "$PROJECT" --tag "$TAG" --output-dir "$out"
+          options=()
+          [[ -z "$INBOX" ]] || options=(--handover-dir handover)
+          scripts/check-sparkle.sh --project "$PROJECT" --tag "$TAG" --output-dir "$out" "${options[@]}"
           cat "$out/feed.diff"
           printf 'action=%s\nverdict=%s\n' "$(jq -r .action "$out/verdict.json")" \
             "$(jq -c . "$out/verdict.json")" >> "$GITHUB_OUTPUT"
@@ -79,7 +144,8 @@ jobs:
   publish:
     name: Announce the version
     needs: check
-    if: needs.check.outputs.action == 'create' || needs.check.outputs.action == 'update'
+    # A skipped fetch would otherwise skip this job as well.
+    if: ${{ !cancelled() && needs.check.result == 'success' && (needs.check.outputs.action == 'create' || needs.check.outputs.action == 'update') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Admits main only and holds the key of the update bucket, nothing else. The
@@ -141,8 +207,8 @@ jobs:
   # Runs after a failure too, and holds no publication credential.
   receipt:
     name: Record the run in the ledger
-    needs: [check, publish]
-    if: ${{ always() && needs.check.outputs.project != '' }}
+    needs: [request, check, publish]
+    if: ${{ always() && needs.request.outputs.project != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release-ledger
@@ -156,8 +222,8 @@ jobs:
 
       - name: Compose the receipt
         env:
-          PROJECT: ${{ needs.check.outputs.project }}
-          TAG: ${{ needs.check.outputs.tag }}
+          PROJECT: ${{ needs.request.outputs.project }}
+          TAG: ${{ needs.request.outputs.tag }}
           VERDICT: ${{ needs.check.outputs.verdict }}
           CHECK_RESULT: ${{ needs.check.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
@@ -176,7 +242,7 @@ jobs:
 
       - name: Append it to the ledger
         env:
-          PROJECT: ${{ needs.check.outputs.project }}
+          PROJECT: ${{ needs.request.outputs.project }}
           LEDGER_DEPLOY_KEY: ${{ secrets.LEDGER_DEPLOY_KEY }}
         run: |
           set -euo pipefail

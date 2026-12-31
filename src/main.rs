@@ -5,6 +5,7 @@ mod command;
 mod crates_io;
 mod deb;
 mod handoff;
+mod handover;
 mod homebrew;
 mod manifest;
 mod process;

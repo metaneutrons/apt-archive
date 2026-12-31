@@ -280,6 +280,48 @@ bucket key exists only in the environment `release-crates`. Receipts are kept
 under `receipts/registry/<project>/`; from the upload on, a failed run counts as
 `unverified`.
 
+## Releases from another forge
+
+A project on a forge that the hub cannot reach hands its release over. The
+action in `handover/` signs a statement with the names and digests of the files
+and puts everything into a private inbox, the signature last:
+
+```yaml
+- uses: https://github.com/metaneutrons/release-hub/handover@<commit>
+  with:
+    project: demo
+    tag: v1.0.0
+    commit: ${{ github.sha }}
+    files: |
+      dist/demo-1.0.0.dmg
+      dist/demo-1.0.0.dmg.edsig
+    account-id: ${{ vars.INBOX_ACCOUNT_ID }}
+    bucket: release-inbox
+    key: ${{ secrets.HANDOVER_KEY }}
+    access-key-id: ${{ secrets.INBOX_ACCESS_KEY_ID }}
+    secret-access-key: ${{ secrets.INBOX_SECRET_ACCESS_KEY }}
+```
+
+The usual request for the channel follows. Only Sparkle takes such releases so
+far. The project declares `handover_key` in `channels/sparkle.toml` instead of
+`release_workflow` and `built_from`. A new key:
+
+```bash
+openssl genpkey -algorithm ed25519 -out handover.pem
+openssl pkey -in handover.pem -pubout -outform DER | tail -c 32 | openssl base64 -A
+```
+
+`publish-sparkle.yml` copies the files in the environment `release-inbox`, whose
+credential can only read. The job that opens them holds no credential. It accepts
+nothing before the statement is signed with the key from the manifest and names
+this project and tag; after that every check of a GitHub release applies.
+
+This proves less than an attestation: GitHub confirms which run built a file,
+while here the holder of the handover key says so. It therefore has to differ
+from the Sparkle key, and whoever wants to publish needs both. The projects share
+one inbox and could occupy each other's names, but not sign for each other.
+The dry run does not read the inbox.
+
 ## Requests from projects
 
 The action in `request/` starts one publication and waits for exactly the run it

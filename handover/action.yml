@@ -1,0 +1,49 @@
+name: Hand over a release
+description: >-
+  Puts the files of a finished stable release into the inbox of release-hub, with
+  a signed statement that names them. For projects on a forge the hub cannot reach.
+
+inputs:
+  project:
+    description: Project name in the hub's manifest
+    required: true
+  tag:
+    description: Stable release tag
+    required: true
+  commit:
+    description: Commit the tag names
+    required: true
+  files:
+    description: Paths of the files, one per line
+    required: true
+  account-id:
+    description: Cloudflare account that holds the inbox
+    required: true
+  bucket:
+    description: Name of the inbox
+    required: true
+  key:
+    description: Ed25519 handover key of the project, PKCS#8 PEM
+    required: true
+  access-key-id:
+    description: R2 access key that may write to the inbox
+    required: true
+  secret-access-key:
+    description: Secret of that access key
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PROJECT: ${{ inputs.project }}
+        TAG: ${{ inputs.tag }}
+        COMMIT: ${{ inputs.commit }}
+        FILES: ${{ inputs.files }}
+        R2_ACCOUNT_ID: ${{ inputs.account-id }}
+        R2_BUCKET: ${{ inputs.bucket }}
+        HANDOVER_KEY: ${{ inputs.key }}
+        R2_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        R2_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+      run: '"$GITHUB_ACTION_PATH/handover.sh"'

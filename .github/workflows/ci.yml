@@ -34,12 +34,12 @@ jobs:
       - name: Production shell boundaries
         run: |
           set -euo pipefail
-          find scripts request -type f -name '*.sh' -print0 | xargs -0 shellcheck -S warning
-          find scripts request -type f -name '*.sh' -print0 | xargs -0 -n 1 bash -n
+          find scripts request handover -type f -name '*.sh' -print0 | xargs -0 shellcheck -S warning
+          find scripts request handover -type f -name '*.sh' -print0 | xargs -0 -n 1 bash -n
           interpreter='py''thon'
           script_suffix='\.'"'py'"
           if grep -REn "(^|[^[:alnum:]_])${interpreter}3?([^[:alnum:]_]|$)|${script_suffix}([^[:alnum:]_]|$)" \
-              .github/workflows scripts request; then
+              .github/workflows scripts request handover; then
             echo '::error::the active publication path references a forbidden interpreter'
             exit 1
           fi
@@ -61,6 +61,12 @@ jobs:
 
       - name: A request succeeds only with its own run
         run: scripts/test-request.sh
+
+      - name: A handed over release needs the signature of its project
+        run: |
+          set -euo pipefail
+          cargo build --locked
+          scripts/test-handover.sh
 
       - name: Domain manifests satisfy the Rust contract
         run: |
