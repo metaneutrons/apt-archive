@@ -357,6 +357,11 @@ publish:
 A failed channel is repeated with `Re-run failed jobs`. It never touches the
 other channels or the release.
 
+A forge that does not resolve actions from GitHub by their short name cannot run
+that action. There the workflow creates the App token itself, with the full
+address of `actions/create-github-app-token` and
+`github-api-url: https://api.github.com`, and passes it to `request/with-token`.
+
 ## Local acceptance
 
 ```bash

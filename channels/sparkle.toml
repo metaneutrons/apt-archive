@@ -42,3 +42,15 @@ bundle_id = "com.metaneutrons.snapdog.helper"
 public_key = "KIg907mzCZc4rIUC2zNxtu2HOxy1tDVSOOKrix2ZR9w="
 # The address built into the installed apps. It redirects to the feed here.
 feed_alias = "https://updates.snapdog.cc/helper/appcast.xml"
+
+# Built outside GitHub, so the release arrives through the inbox.
+[[projects]]
+name = "rsvpn"
+source_repo = "fabian/rsvpn"
+# Public half, so the scanner is wrong about it.
+handover_key = "TJRDP8tDGThOP4/FEpdxSq8WyhMx5rWC8G49fFyfh5k=" # gitleaks:allow
+tag_prefix = "rsvpn-v"
+archive = "rsvpn-{version}-universal.dmg"
+app = "rsvpn.app"
+bundle_id = "de.metaneutrons.rsvpn"
+public_key = "dvw5VOuWa3fLWs2JjOjEG8jKSbLST2KtVNMuxA9QeyM="

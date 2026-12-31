@@ -1,0 +1,35 @@
+name: Request a publication with a token
+description: >-
+  Same as the request action, for a forge that cannot resolve the action which
+  creates the App token there. The calling workflow creates the token itself.
+
+inputs:
+  channel:
+    description: apt, homebrew, aur, sparkle, crates or registry
+    required: true
+  project:
+    description: Project name in the hub's manifest for this channel
+    required: true
+  tag:
+    description: Published stable release tag
+    required: true
+  domain:
+    description: Archive domain, for apt only
+    default: metaneutrons.cc
+  token:
+    description: Installation token of the App that may start the hub's workflows
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        DISPATCH_TOKEN: ${{ inputs.token }}
+        # The runs are public, but watching them still needs some GitHub token.
+        GH_TOKEN: ${{ inputs.token }}
+        CHANNEL: ${{ inputs.channel }}
+        PROJECT: ${{ inputs.project }}
+        TAG: ${{ inputs.tag }}
+        DOMAIN: ${{ inputs.domain }}
+      run: '"$GITHUB_ACTION_PATH/../request.sh"'
